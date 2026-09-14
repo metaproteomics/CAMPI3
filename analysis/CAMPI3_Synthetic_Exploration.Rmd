@@ -1,0 +1,713 @@
+---
+title: "CAMPI3 synthetic communities — exploratory multivariate analysis"
+author: "bkunath / mchepeleva"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+    toc_depth: 3
+    theme: flatly
+    code_folding: hide
+    fig_width: 11
+    fig_height: 6
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+
+library(tidyverse)
+library(here)
+library(knitr)
+library(kableExtra)
+library(ggrepel)
+library(RColorBrewer)
+library(vegan)
+library(pheatmap)
+library(dendextend)
+
+set.seed(123)
+
+# Data tables sit beside this file when working locally, and in ../data once the
+# folder is laid out for the repository. Both layouts are handled, so the same
+# file knits in either place without editing.
+data_dir <- if (dir.exists("../data")) "../data" else "."
+
+c25 <- c(
+  "dodgerblue2", "#E31A1C", "green4", "deeppink4", "#6A3D9A", "#FF7F00",
+  "black", "gold1", "skyblue2", "#FB9A99", "palegreen2", "orchid1",
+  "#CAB2D6", "#FDBF6F", "gray70", "maroon", "chartreuse4", "deeppink1",
+  "blue1", "steelblue4", "darkturquoise", "green1", "yellow4",
+  "darkorange4", "brown3"
+)
+
+mixes     <- c("A", "B", "C", "D")
+mix_names <- paste0("Mix", mixes)
+
+tbl <- function(x, cap) {
+  kable(x, caption = cap) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+
+# ggplot2 does not wrap text, so long subtitles run off the device and are
+# clipped mid-word. labs() is shadowed by a version that hard-wraps them.
+WRAP_WIDTH <- c(title = 95, subtitle = 125, caption = 125)
+
+labs <- function(...) {
+  args <- list(...)
+  for (nm in intersect(names(args), names(WRAP_WIDTH))) {
+    if (is.character(args[[nm]]) && length(args[[nm]]) == 1) {
+      args[[nm]] <- paste(strwrap(args[[nm]], width = WRAP_WIDTH[[nm]]),
+                          collapse = "\n")
+    }
+  }
+  do.call(ggplot2::labs, args)
+}
+```
+
+```{r load}
+# ---------------------------------------------------------------------------
+# Data.
+#
+# All four mixes, and ALL 23 submissions: no GoodDB filtering is applied here.
+# This is an exploratory document asking how submissions differ from one
+# another, a question for which the submissions that reported against a
+# different taxonomy are as interesting as the rest.
+#
+# Note what that implies for the four non-GoodDB submissions (S119A, S119B,
+# S120, S121B): their signal outside the reference set sits in an `Other` row
+# that is dropped here, and their member-strain values were imputed during
+# curation by equal division of a genus total. They are included, but their
+# position in any strain-level ordination is partly a curation artefact rather
+# than a pipeline property. See README section 7.
+# ---------------------------------------------------------------------------
+norm_taxa <- function(x) gsub("_", "", x)
+
+design <- read_tsv(file.path(data_dir, "Design_Synthethic.txt"),
+                   show_col_types = FALSE) %>%
+  mutate(Taxa = norm_taxa(Taxa)) %>%
+  pivot_longer(-Taxa, names_to = "Mix", values_to = "TruePct")
+
+lineage <- read_tsv(file.path(data_dir, "Taxa_Lineage.txt"),
+                    show_col_types = FALSE) %>%
+  mutate(Taxa = norm_taxa(Taxa),
+         CloseGroup = na_if(as.character(CloseGroup), "NA"))
+
+meta <- read_tsv(file.path(data_dir, "CAMPI3_Synth_ParametersTable_Final.txt"),
+                 show_col_types = FALSE) %>%
+  mutate(across(-Submission, as.character))
+
+load_mix <- function(mix) {
+  read_tsv(file.path(data_dir, sprintf("Results_Mix%s_Consolidated.txt", mix)),
+           show_col_types = FALSE) %>%
+    mutate(Taxa = norm_taxa(Taxa)) %>%
+    pivot_longer(-c(Taxa, GroundTruth),
+                 names_to = "Submission", values_to = "Reported") %>%
+    mutate(Mix = paste0("Mix", mix))
+}
+
+raw <- map_dfr(mixes, load_mix)
+
+# Organism rows only. Ambiguous and Other are dropped, then each column is
+# renormalised to 100% over the 25 reference organisms. Renormalising matters
+# because otherwise a submission that declared 45% of its signal ambiguous
+# would sit apart from the rest for that reason alone, which is a coverage
+# difference rather than a compositional one and is analysed in the results
+# report instead.
+comp <- raw %>%
+  filter(str_starts(Taxa, "Organism")) %>%
+  select(-GroundTruth) %>%
+  group_by(Mix, Submission) %>%
+  mutate(P = Reported / na_if(sum(Reported, na.rm = TRUE), 0) * 100) %>%
+  ungroup() %>%
+  left_join(design, by = c("Taxa", "Mix")) %>%
+  left_join(lineage %>% select(Taxa, Name, Genus, CloseGroup), by = "Taxa")
+
+all_subs   <- sort(unique(comp$Submission))
+sub_colors <- setNames(rep(c25, length.out = length(all_subs)), all_subs)
+
+# One taxa-by-submission matrix per mix.
+mat_list <- map(mix_names, function(m) {
+  comp %>%
+    filter(Mix == m) %>%
+    select(Taxa, Submission, P) %>%
+    pivot_wider(names_from = Submission, values_from = P) %>%
+    arrange(Taxa) %>%
+    column_to_rownames("Taxa") %>%
+    as.matrix()
+}) %>% set_names(mix_names)
+
+# Metadata variables used for colouring throughout.
+color_vars <- c("Search_Engine", "Post_Processing", "Quantification_Method",
+                "Quantification_Level", "Database", "Consensus", "Max_Peptide",
+                "Taxonomic_Annotation", "Taxonomic_Resolution",
+                "FDR_Probability", "FDR_Protein")
+```
+
+# Overview
+
+This is the exploratory half of the CAMPI3 synthetic-community analysis: it asks how the
+submissions relate to one another, without reference to which of them is closest to the truth.
+Scoring against the design lives in `CAMPI3_Synthetic_Report.Rmd`, and the full diagnostic
+version in `CAMPI3_Synthetic_Benchmark.Rmd`.
+
+**All four mixes and all 23 submissions are included**, with no GoodDB filtering. The question
+here is how pipelines differ from each other, and the submissions that reported against an
+unrestricted taxonomy are part of that picture rather than an exclusion.
+
+```{r scope-table}
+tibble(
+  Quantity = c("Submissions", "Mixes", "Reference organisms",
+               "Matrix per mix"),
+  Value = c(length(all_subs), length(mixes), nrow(mat_list[[1]]),
+            sprintf("%d taxa x %d submissions",
+                    nrow(mat_list[[1]]), ncol(mat_list[[1]])))
+) %>% tbl("Scope")
+```
+
+---
+
+# 1. Taxa abundance profiles
+
+Every submission's profile overlaid on the design, per mix. Values are the committed
+composition, meaning the 25 reference organisms renormalised to 100% after `Ambiguous` and
+`Other` are removed, so all profiles are on the same scale as the design.
+
+```{r profile-function}
+plot_profiles <- function(mix_name) {
+  d <- comp %>% filter(Mix == mix_name)
+  ggplot() +
+    geom_line(data = d, aes(x = Taxa, y = P, colour = Submission, group = Submission),
+              alpha = 0.55, linewidth = 0.4) +
+    geom_line(data = distinct(d, Taxa, TruePct),
+              aes(x = Taxa, y = TruePct, group = 1),
+              colour = "black", linewidth = 1.4) +
+    geom_point(data = distinct(d, Taxa, TruePct),
+               aes(x = Taxa, y = TruePct), colour = "black", size = 2) +
+    scale_colour_manual(values = sub_colors) +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, size = 7),
+          legend.position = "bottom", legend.text = element_text(size = 6)) +
+    labs(title = paste0(mix_name, " - abundance per taxon"),
+         subtitle = "Black is the design. Each coloured line is one submission. The fan of divergence marks the taxa the pipelines disagree about, which is where the deliberately unresolvable groups sit",
+         x = NULL, y = "Committed abundance (%)", colour = "Submission")
+}
+```
+
+## {.tabset}
+
+### MixA
+```{r profile-A, fig.height=6}
+plot_profiles("MixA")
+```
+
+### MixB
+```{r profile-B, fig.height=6}
+plot_profiles("MixB")
+```
+
+### MixC
+```{r profile-C, fig.height=6}
+plot_profiles("MixC")
+```
+
+### MixD
+```{r profile-D, fig.height=6}
+plot_profiles("MixD")
+```
+
+##
+
+```{r profile-spread, fig.height=6}
+# Which taxa actually drive the disagreement?
+comp %>%
+  group_by(Mix, Taxa, CloseGroup) %>%
+  summarise(IQR = IQR(P, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Group = if_else(is.na(CloseGroup), "Singleton genus", CloseGroup)) %>%
+  ggplot(aes(x = Taxa, y = IQR, fill = Group)) +
+  geom_col() +
+  facet_wrap(~ Mix, ncol = 1) +
+  scale_fill_manual(values = c("Singleton genus" = "grey70",
+                               Burkholderia_pair = "#E31A1C",
+                               Novosphingobium_pair = "#FF7F00",
+                               Mycolicibacterium_triplet = "#6A3D9A")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, size = 7),
+        legend.position = "top") +
+  labs(title = "Where the submissions disagree",
+       subtitle = "Interquartile range of the committed abundance across submissions, per taxon. Coloured bars are members of the three deliberately unresolvable groups",
+       x = NULL, y = "IQR across submissions (%)", fill = NULL)
+```
+
+---
+
+# 2. CLR transformation
+
+Abundance tables are compositional: the values sum to 100% by construction, so an increase in
+one taxon forces a decrease in the others and ordinary correlations between taxa are spurious.
+All the multivariate analyses below therefore use **centered log-ratio (CLR)** transformed data,
+with the **Aitchison distance**, which is Euclidean distance on CLR values, wherever a distance
+matrix is needed.
+
+$$x_{ij}^{CLR} = \log(x_{ij}) - \frac{1}{p}\sum_{k=1}^{p}\log(x_{kj})$$
+
+> **The zero handling is the weak point of this whole section and its effect should be checked
+> before any structure below is trusted.** CLR is undefined at zero, so zeros are replaced by a
+> small pseudocount. That is a genuine problem here rather than a formality, for two reasons.
+> First, the zeros are of different kinds: some organisms were genuinely absent from the mix,
+> some were present but not detected, and some differ only because one participant wrote `0.00`
+> where another wrote `0.01` for the same non-detection. Second, on a log scale the gap between
+> a reported `0.00` and a reported `0.01` is a large fraction of the gap corresponding to a real
+> tenfold abundance difference, so a reporting convention can carry as much weight in the
+> ordination as a substantive difference in the data.
+>
+> The pseudocount is set explicitly below so it can be varied, and **section 4 tests the
+> consequences directly**: once against a Bray-Curtis ordination that involves no pseudocount at
+> all, and once by sweeping the pseudocount across two orders of magnitude. Read that section
+> before interpreting anything in section 3 or section 5.
+
+```{r clr}
+# Half the smallest non-zero value in the matrix, the conventional choice, but
+# named here so it can be changed and the effect on everything downstream seen.
+clr_transform <- function(mat, pseudocount = NULL) {
+  mat[is.na(mat)] <- 0
+  if (is.null(pseudocount)) pseudocount <- min(mat[mat > 0], na.rm = TRUE) / 2
+  mat[mat == 0] <- pseudocount
+  log_mat <- log(mat)
+  sweep(log_mat, 2, colMeans(log_mat), "-")
+}
+
+clr_list <- map(mat_list, clr_transform)
+
+aitchison <- function(clr_mat) dist(t(clr_mat), method = "euclidean")
+dist_list <- map(clr_list, aitchison)
+
+tibble(
+  Mix = mix_names,
+  `Pseudocount used` = map_dbl(mat_list, ~ min(.x[.x > 0], na.rm = TRUE) / 2),
+  `Zeros replaced` = map_int(mat_list, ~ sum(.x == 0 | is.na(.x))),
+  `Cells total` = map_int(mat_list, ~ length(.x))
+) %>%
+  mutate(`% of matrix` = round(100 * `Zeros replaced` / `Cells total`, 1)) %>%
+  tbl("How much of each matrix is affected by the zero replacement")
+```
+
+---
+
+# 3. Principal component analysis
+
+PCA on the CLR-transformed matrices, with submissions as observations and taxa as variables.
+
+```{r pca}
+pca_results <- map(clr_list, ~ prcomp(t(.x), center = TRUE, scale. = FALSE))
+
+pca_scores <- imap_dfr(pca_results, function(p, nm) {
+  ve <- summary(p)$importance[2, 1:2] * 100
+  as.data.frame(p$x[, 1:2]) %>%
+    rownames_to_column("Submission") %>%
+    mutate(Mix = nm,
+           Panel = sprintf("%s  (PC1 %.1f%%, PC2 %.1f%%)", nm, ve[1], ve[2]))
+}) %>%
+  left_join(meta, by = "Submission")
+
+# Faceting rather than assembling four separate plots avoids cowplot's
+# get_legend(), which is brittle across ggplot2 versions.
+plot_pca <- function(color_var) {
+  ggplot(pca_scores, aes(x = PC1, y = PC2, colour = .data[[color_var]])) +
+    geom_point(size = 3, alpha = 0.9) +
+    geom_text_repel(aes(label = Submission), size = 2.6, max.overlaps = 25,
+                    show.legend = FALSE) +
+    facet_wrap(~ Panel, scales = "free", nrow = 2) +
+    scale_colour_manual(values = c25, na.value = "grey70") +
+    theme_minimal() +
+    theme(legend.position = "bottom") +
+    labs(title = paste0("PCA of CLR-transformed profiles, coloured by ", color_var),
+         subtitle = "Submissions close together produced similar compositions. Axis scales differ between panels, so compare the arrangement of points rather than their coordinates",
+         colour = color_var)
+}
+```
+
+## Explore by metadata variable {.tabset .tabset-pills}
+
+### Search Engine
+```{r pca-se, fig.height=9}
+plot_pca("Search_Engine")
+```
+
+### Post Processing
+```{r pca-pp, fig.height=9}
+plot_pca("Post_Processing")
+```
+
+### Quantification Method
+```{r pca-qm, fig.height=9}
+plot_pca("Quantification_Method")
+```
+
+### Quantification Level
+```{r pca-ql, fig.height=9}
+plot_pca("Quantification_Level")
+```
+
+### Database
+```{r pca-db, fig.height=9}
+plot_pca("Database")
+```
+
+### Consensus
+```{r pca-cons, fig.height=9}
+plot_pca("Consensus")
+```
+
+### Max Peptide
+```{r pca-mp, fig.height=9}
+plot_pca("Max_Peptide")
+```
+
+### Taxonomic Annotation
+```{r pca-ta, fig.height=9}
+plot_pca("Taxonomic_Annotation")
+```
+
+### Taxonomic Resolution
+```{r pca-tr, fig.height=9}
+plot_pca("Taxonomic_Resolution")
+```
+
+### FDR Probability
+```{r pca-fdr, fig.height=9}
+plot_pca("FDR_Probability")
+```
+
+##
+
+```{r pca-variance}
+imap_dfr(pca_results, function(p, nm) {
+  ve <- summary(p)$importance[2, 1:5] * 100
+  tibble(Mix = nm, PC = paste0("PC", 1:5), `Variance explained (%)` = round(ve, 1))
+}) %>%
+  pivot_wider(names_from = PC, values_from = `Variance explained (%)`) %>%
+  tbl("Variance explained by the first five components")
+```
+
+## Loadings
+
+Which taxa drive the separation. A taxon far from the origin contributes strongly to the
+arrangement of submissions in the panel above.
+
+```{r pca-loadings, fig.height=9}
+loadings <- imap_dfr(pca_results, function(p, nm) {
+  as.data.frame(p$rotation[, 1:2]) %>%
+    rownames_to_column("Taxa") %>%
+    mutate(Mix = nm)
+}) %>%
+  left_join(lineage %>% select(Taxa, Genus, CloseGroup), by = "Taxa") %>%
+  mutate(Group = if_else(is.na(CloseGroup), "Singleton genus", CloseGroup))
+
+top_loadings <- loadings %>%
+  group_by(Mix) %>%
+  slice_max(sqrt(PC1^2 + PC2^2), n = 10) %>%
+  ungroup()
+
+ggplot(loadings, aes(x = PC1, y = PC2)) +
+  geom_segment(aes(xend = PC1, yend = PC2, colour = Group), x = 0, y = 0,
+               arrow = arrow(length = unit(0.12, "cm")), alpha = 0.7) +
+  geom_text_repel(data = top_loadings, aes(label = Genus, colour = Group),
+                  size = 2.6, max.overlaps = 25, show.legend = FALSE) +
+  facet_wrap(~ Mix, scales = "free", nrow = 2) +
+  scale_colour_manual(values = c("Singleton genus" = "grey60",
+                                 Burkholderia_pair = "#E31A1C",
+                                 Novosphingobium_pair = "#FF7F00",
+                                 Mycolicibacterium_triplet = "#6A3D9A")) +
+  theme_minimal() +
+  theme(legend.position = "bottom") +
+  labs(title = "PCA loadings: which taxa drive the separation",
+       subtitle = "The ten longest arrows per mix are labelled. Coloured arrows are members of the three deliberately unresolvable groups; if those dominate, the ordination is largely describing how each pipeline handled them",
+       x = "PC1 loading", y = "PC2 loading", colour = NULL)
+```
+
+---
+
+# 4. Is the structure robust to zero handling?
+
+The caveat in section 2 is testable rather than rhetorical, and this section tests it two ways.
+
+**Against a distance that ignores zeros.** Bray-Curtis dissimilarity on the untransformed
+committed composition needs no pseudocount and no log, so it cannot be affected by the choice
+above. If the arrangement of submissions under Bray-Curtis matches the arrangement under
+CLR, the structure is a property of the compositions. If it does not, the CLR ordination is
+partly describing reporting conventions. Procrustes between the two puts a number on it.
+
+**Against the pseudocount itself.** The CLR ordination is recomputed with the pseudocount scaled
+from a tenth of the default to ten times it, and each result compared with the default. A flat
+line means the choice does not matter.
+
+```{r bray-curtis}
+bc_dist_list <- map(mat_list, function(m) {
+  m[is.na(m)] <- 0
+  vegdist(t(m), method = "bray")
+})
+
+pcoa_list <- map(bc_dist_list, function(d) cmdscale(d, k = 2, eig = TRUE))
+
+robust <- map_dfr(mix_names, function(m) {
+  x <- pca_results[[m]]$x[, 1:2, drop = FALSE]
+  y <- pcoa_list[[m]]$points
+  common <- intersect(rownames(x), rownames(y))
+  pro <- protest(x[common, , drop = FALSE], y[common, , drop = FALSE],
+                 permutations = 999)
+  tibble(Mix = m,
+         `Procrustes correlation` = round(pro$t0, 3),
+         `p` = pro$signif,
+         `Mantel r` = round(mantel(dist_list[[m]], bc_dist_list[[m]],
+                                   permutations = 999,
+                                   method = "spearman")$statistic, 3))
+})
+
+robust %>%
+  tbl("Agreement between the CLR ordination and a zero-free Bray-Curtis ordination. A correlation near 1 means the structure does not depend on how zeros were handled")
+```
+
+```{r ordination-comparison, fig.height=9}
+ord_cmp <- bind_rows(
+  map_dfr(mix_names, function(m) {
+    as.data.frame(pca_results[[m]]$x[, 1:2]) %>%
+      rownames_to_column("Submission") %>%
+      rename(Dim1 = PC1, Dim2 = PC2) %>%
+      mutate(Mix = m, Method = "CLR / Aitchison (PCA)")
+  }),
+  map_dfr(mix_names, function(m) {
+    as.data.frame(pcoa_list[[m]]$points) %>%
+      rownames_to_column("Submission") %>%
+      rename(Dim1 = V1, Dim2 = V2) %>%
+      mutate(Mix = m, Method = "Bray-Curtis (PCoA)")
+  })
+) %>%
+  left_join(meta, by = "Submission")
+
+ggplot(ord_cmp, aes(x = Dim1, y = Dim2, colour = Quantification_Level)) +
+  geom_point(size = 2.6, alpha = 0.9) +
+  geom_text_repel(aes(label = Submission), size = 2.2, max.overlaps = 20,
+                  show.legend = FALSE) +
+  facet_grid(Method ~ Mix, scales = "free") +
+  scale_colour_manual(values = c25, na.value = "grey70") +
+  theme_minimal() +
+  theme(legend.position = "bottom") +
+  labs(title = "The same submissions under two distances",
+       subtitle = "Top row is the CLR ordination used elsewhere in this document; bottom row is Bray-Curtis on the untransformed composition, which involves no pseudocount. Ignore rotation and reflection, which are arbitrary in both, and compare which submissions sit near which",
+       x = "Dimension 1", y = "Dimension 2", colour = "Quantification level")
+```
+
+```{r pseudocount-sensitivity, fig.height=5}
+pc_multipliers <- c(0.1, 0.25, 0.5, 1, 2, 4, 10)
+
+sens <- map_dfr(mix_names, function(m) {
+  mm <- mat_list[[m]]
+  base_pc <- min(mm[mm > 0], na.rm = TRUE) / 2
+  ref <- prcomp(t(clr_transform(mm, base_pc)))$x[, 1:2, drop = FALSE]
+  map_dfr(pc_multipliers, function(k) {
+    alt <- prcomp(t(clr_transform(mm, base_pc * k)))$x[, 1:2, drop = FALSE]
+    tibble(Mix = m, Multiplier = k,
+           Correlation = round(protest(ref, alt, permutations = 99)$t0, 4))
+  })
+})
+
+ggplot(sens, aes(x = factor(Multiplier), y = Correlation,
+                 group = Mix, colour = Mix)) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.4) +
+  scale_colour_brewer(palette = "Set1") +
+  coord_cartesian(ylim = c(0, 1)) +
+  theme_minimal() +
+  labs(title = "Sensitivity of the CLR ordination to the pseudocount",
+       subtitle = "Procrustes correlation between the ordination at each pseudocount and the ordination at the default. A flat line near 1 means the arrangement of submissions does not depend on the choice; a line that falls away means it does",
+       x = "Pseudocount, as a multiple of the default (half the smallest non-zero value)",
+       y = "Procrustes correlation with the default")
+```
+
+```{r sensitivity-table}
+sens %>%
+  pivot_wider(names_from = Multiplier, values_from = Correlation,
+              names_prefix = "x") %>%
+  tbl("Procrustes correlation with the default ordination, by pseudocount multiplier")
+```
+
+> **How to read the result.** If both checks come back near 1, the structure seen in section 3
+> and in the clustering below is a property of the compositions and can be interpreted. If the
+> Bray-Curtis agreement is poor, or if the sensitivity curve falls away at either end, then the
+> CLR ordination is substantially describing which participants wrote `0.00` rather than `0.01`,
+> and the Bray-Curtis version should be preferred for anything that goes in a manuscript.
+
+---
+
+# 5. Hierarchical clustering
+
+Submissions clustered on Aitchison distance with Ward's method (`ward.D2`).
+
+## Heatmaps {.tabset}
+
+```{r heatmap-function}
+plot_heatmap <- function(mix_name,
+                         ann_vars = c("Quantification_Level", "Search_Engine",
+                                      "Taxonomic_Resolution", "Database")) {
+  m <- clr_list[[mix_name]]
+  ann <- meta %>%
+    filter(Submission %in% colnames(m)) %>%
+    arrange(match(Submission, colnames(m))) %>%
+    column_to_rownames("Submission") %>%
+    select(all_of(ann_vars))
+
+  pheatmap(m, annotation_col = ann,
+           clustering_distance_cols = "euclidean",
+           clustering_distance_rows = "euclidean",
+           clustering_method = "ward.D2",
+           show_rownames = TRUE, show_colnames = TRUE, angle_col = 45,
+           fontsize_row = 7, fontsize_col = 8,
+           main  = paste0(mix_name, " - CLR abundances (ward.D2)"),
+           color = colorRampPalette(rev(brewer.pal(11, "RdBu")))(50),
+           silent = TRUE)
+}
+```
+
+### MixA
+```{r heatmap-A, fig.height=8}
+grid::grid.newpage(); grid::grid.draw(plot_heatmap("MixA")$gtable)
+```
+
+### MixB
+```{r heatmap-B, fig.height=8}
+grid::grid.newpage(); grid::grid.draw(plot_heatmap("MixB")$gtable)
+```
+
+### MixC
+```{r heatmap-C, fig.height=8}
+grid::grid.newpage(); grid::grid.draw(plot_heatmap("MixC")$gtable)
+```
+
+### MixD
+```{r heatmap-D, fig.height=8}
+grid::grid.newpage(); grid::grid.draw(plot_heatmap("MixD")$gtable)
+```
+
+## Dendrograms
+
+Labels coloured by quantification level, which is the variable the results report identifies as
+the one that determines how a pipeline handles an unresolvable group.
+
+```{r dendro, fig.height=10, fig.width=13}
+plot_dendro <- function(mix_name, color_var) {
+  d    <- dist_list[[mix_name]]
+  hc   <- hclust(d, method = "ward.D2")
+  dend <- as.dendrogram(hc)
+  ord  <- labels(dend)
+
+  grp <- meta %>%
+    filter(Submission %in% ord) %>%
+    arrange(match(Submission, ord)) %>%
+    pull(.data[[color_var]]) %>%
+    as.factor()
+
+  labels_colors(dend) <- c25[as.integer(grp)]
+  plot(dend, main = paste0(mix_name, " - ", color_var), cex = 0.8)
+  legend("topright", legend = levels(grp),
+         col = c25[seq_along(levels(grp))], pch = 15, bty = "n", cex = 0.8)
+}
+
+par(mfrow = c(2, 2), mar = c(7, 4, 3, 1))
+for (m in mix_names) plot_dendro(m, "Quantification_Level")
+par(mfrow = c(1, 1))
+```
+
+```{r dendro-se, fig.height=10, fig.width=13}
+par(mfrow = c(2, 2), mar = c(7, 4, 3, 1))
+for (m in mix_names) plot_dendro(m, "Search_Engine")
+par(mfrow = c(1, 1))
+```
+
+---
+
+# 6. Procrustes and Mantel across mixes
+
+These ask whether submissions hold the same relative positions across mixes: Procrustes rotates
+one ordination onto another and measures the residual, Mantel correlates the full distance
+matrices directly.
+
+> **A caution on how much this can show.** Mixes A, C and D are the same equimolar community
+> apart from one organism being dropped, so a high correlation between them is close to
+> guaranteed and says more about the design than about the pipelines. The informative
+> comparisons are the three involving **Mix B**, which is the only mix with a graded
+> composition. Read the Mix B rows first.
+
+```{r procrustes-mantel}
+pairs_list <- combn(mix_names, 2, simplify = FALSE)
+
+pm <- map_dfr(pairs_list, function(p) {
+  m1 <- clr_list[[p[1]]]; m2 <- clr_list[[p[2]]]
+  common <- intersect(colnames(m1), colnames(m2))
+  pca1 <- prcomp(t(m1[, common])); pca2 <- prcomp(t(m2[, common]))
+  pro <- protest(pca1$x[, 1:2], pca2$x[, 1:2], permutations = 999)
+  mt  <- mantel(dist(t(m1[, common])), dist(t(m2[, common])),
+                permutations = 999, method = "spearman")
+  tibble(Pair = paste(p[1], "vs", p[2]),
+         `Involves Mix B` = if_else("MixB" %in% p, "yes", "no"),
+         `Procrustes correlation` = round(pro$t0, 3),
+         `Procrustes p` = pro$signif,
+         `Mantel r` = round(mt$statistic, 3),
+         `Mantel p` = mt$signif,
+         n = length(common))
+})
+
+pm %>%
+  arrange(desc(`Involves Mix B`), Pair) %>%
+  tbl("Procrustes and Mantel statistics for every pair of mixes. Permutation p-values from 999 permutations")
+```
+
+```{r procrustes-plots, fig.height=9}
+pro_df <- map_dfr(pairs_list, function(p) {
+  m1 <- clr_list[[p[1]]]; m2 <- clr_list[[p[2]]]
+  common <- intersect(colnames(m1), colnames(m2))
+  pca1 <- prcomp(t(m1[, common])); pca2 <- prcomp(t(m2[, common]))
+  pro <- protest(pca1$x[, 1:2], pca2$x[, 1:2], permutations = 999)
+  tibble(Pair = sprintf("%s vs %s  (r = %.3f)", p[1], p[2], pro$t0),
+         Submission = common,
+         X1 = pro$X[, 1], Y1 = pro$X[, 2],
+         X2 = pro$Yrot[, 1], Y2 = pro$Yrot[, 2])
+})
+
+ggplot(pro_df) +
+  geom_segment(aes(x = X1, y = Y1, xend = X2, yend = Y2),
+               colour = "grey60", arrow = arrow(length = unit(0.12, "cm"))) +
+  geom_point(aes(x = X1, y = Y1), colour = "black", size = 1.8) +
+  geom_point(aes(x = X2, y = Y2), colour = "#E31A1C", size = 1.8) +
+  geom_text_repel(aes(x = X1, y = Y1, label = Submission), size = 2.4,
+                  max.overlaps = 25) +
+  facet_wrap(~ Pair, scales = "free", nrow = 2) +
+  theme_minimal() +
+  labs(title = "Procrustes superimposition of every pair of mixes",
+       subtitle = "Black points are the first mix's ordination, red points the second rotated onto it, and the arrow is the residual for that submission. A long arrow means the submission sits in a different place relative to its peers in the two mixes",
+       x = "Dimension 1", y = "Dimension 2")
+```
+
+```{r mantel-heat, fig.height=5}
+pm %>%
+  separate(Pair, into = c("A", "B"), sep = " vs ", remove = FALSE) %>%
+  { bind_rows(., rename(., A = B, B = A)) } %>%
+  ggplot(aes(x = A, y = B, fill = `Mantel r`)) +
+  geom_tile(colour = "white", linewidth = 1) +
+  geom_text(aes(label = sprintf("%.3f", `Mantel r`)), size = 3.5) +
+  scale_fill_gradient(low = "white", high = "#6A3D9A", limits = c(0, 1)) +
+  theme_minimal() +
+  labs(title = "Mantel correlation between mixes",
+       subtitle = "Spearman correlation between the full Aitchison distance matrices. Pairs involving Mix B are the ones that carry information, since the other three mixes are near-replicates of a single equimolar design",
+       x = NULL, y = NULL)
+```
+
+---
+
+# Session info
+
+```{r session, echo=TRUE}
+sessionInfo()
+```

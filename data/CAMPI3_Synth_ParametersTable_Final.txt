@@ -1,0 +1,24 @@
+Submission	Search_Engine	Post_Processing	2steps	Quantification_Method	Quantification_Level	Database	Consensus	FDR_Probability	FDR_Protein	Max_Peptide	Taxonomic_Annotation	Taxonomic_Resolution
+S101	SequestHT	Percolator	None	LFQ-MS1-AUC_All	Peptide	Original	MBR	FDR	0.01	Average	Unipept	Meta4P
+S102A	Comet	Percolator	None	LFQ-MS2-SC_All	Protein	Original	None	FDR	0.01	Average	Database	AmbiguousGroup_Discarded
+S102B	Comet	Prophet_Abacus	None	LFQ-MS2-SC_All	Protein	Original	None	FDR	0.01	Average	Database	Representative_Proteins
+S103	MSFragger	MSBPP	None	LFQ-MS1-Intensity_3	Protein	Original	MBR	FDR	0.01	Average	Database	AmbiguousGroup_Discarded
+S104	SequestHT	Inferys_Percolator	None	LFQ-MS1-Intensity_3	Protein	Original	MBR	FDR	0.01	Short	Database	AmbiguousGroup_Discarded
+S105	SequestHT	Percolator	None	LFQ-MS2-SC_All	Protein	Reduced	None	FDR	0.05	Long	Database	AmbiguousGroup_Discarded
+S106	Mascot	None	None	LFQ-MS1-Intensity_3	Protein	Original	None	FDR	0.03	Long	Database	Representative_Proteins
+S107	MSFragger	MSBPP	None	LFQ-MS1-Intensity_3	Peptide	Original	MBR	FDR	0.01	Short	Unipept	Meta4P
+S108	Mascot	Prophet	Yes	LFQ-MS2-SC_All	Protein	Reduced	None	Probability	Probability	Long	Database	Representative_Proteins
+S109	MSFragger	Percolator	None	LFQ-MS1-Intensity_3	Protein	Original	None	FDR	0.01	Short	Database	Representative_Proteins_GroupInflation
+S110	Andromeda	None	None	LFQ-MS1-Intensity_All	Protein	Original	None	FDR	0.01	Average	Database	AmbiguousGroup_Discarded
+S111	SequestHT	Inferys_Percolator	None	LFQ-MS1-AUC_3	Protein	Original	MBR	FDR	0.01	Short	Database	Representative_Proteins
+S112	Casanovo	None	Yes	LFQ-MS1-AUC	Protein	Reduced	MBR	FDR	0.01	Long	Database	None
+S113	Andromeda	None	None	LFQ-MS1-AUC	Protein	Original	MBR	FDR	0.01	Long	Database	None
+S114	Open-pFind	ReRanker	Yes	LFQ-MS1-Intensity	Protein	Reduced	MBR	FDR	0.01	Long	Database	AmbiguousGroup_Discarded
+S115	PEAKS	None	None	LFQ-MS2-SC_All	Protein	Original	None	FDR	0.01	Average	Database	AmbiguousGroup_Discarded
+S117	pFind	None	None	LFQ-MS1-Intensity	Protein	Original	None	FDR	0.01	Long	Database	AmbiguousGroup_Discarded
+S118	SequestHT	Percolator	None	LFQ-MS1-AUC_All	Peptide	Original	None	FDR	0.05	Long	Database Mapping	Unique_WeigthedSplit
+S119A	X!Tandem	MS2Rescore	None	LFQ-MS2-SC_All	Peptide	Original	None	FDR	0.01	Short	Unipept	LCA
+S119B	X!Tandem	MS2Rescore	None	LFQ-MS2-SC_All	Peptide	Original	None	FDR	0.01	Short	Unipept_Peptonizer	LCA
+S120	Open-pFind	None	None	LFQ-MS1-Intensity_All	Peptide	Original	MBR	FDR	0.01	Long	Unipept	LCA
+S121A	MiCId	None	None	LFQ-MS2-SC_All	Taxa	Original	None	Probability	Probability	Long	Database	EM_Algorithm
+S121B	MiCId	None	None	LFQ-MS2-SC_All	Taxa	NCBI_Bacteria	None	Probability	Probability	Long	Database	EM_Algorithm

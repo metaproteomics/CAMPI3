@@ -1,0 +1,24 @@
+Submission	Search Engine	Post Processing	2 steps search	General Quantification Method	Quantification Level	Database (Synthetic Dataset)	Consensus	FDR_Probability	FDR_Protein	Variable_Modifications	Min_Peptide	Max_Peptide	Taxonomic Annotation	Taxonomic Resolution
+S101	Sequest HT	Percolator	None	LFQ-MS1-AUC_All	Peptide	LowComplexity	MBR	FDR	0.01	Oxidation (M)	Short	Average	Unipept	Meta4P
+S102A	Comet	Percolator	None	LFQ-MS2-SC_All	Protein	LowComplexity	None	FDR	0.01	Oxidation (M)	Short	Average	Database	AmbiguousGroup_Discarded
+S102B	Comet	Prophet + Abacus	None	LFQ-MS2-SC_All	Protein	LowComplexity	None	FDR	0.01	Oxidation (M)	Short	Average	Database	Representative_Proteins
+S103	MSFragger	MSBooster + Prophet + Percolator	None	LFQ-MS1-Intensity_3	Protein	LowComplexity	MBR	FDR	0.01	Oxidation (M)	Long	Average	Database	AmbiguousGroup_Discarded
+S104	Sequest HT	Inferys + Percolator	None	LFQ-MS1-Intensity_3	Protein	LowComplexity	MBR	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term), Met-loss, Met-loss+Acetyl"	Long	Short	Database	AmbiguousGroup_Discarded
+S105	Sequest HT	Percolator	None	LFQ-MS2-SC_All	Protein	LowComplexity_Clustered	None	FDR	0.05	"Oxidation (M), Acetyl (Protein N-term), Deamidation of NQR"	Long	Long	Database	AmbiguousGroup_Discarded
+S106	Mascot Server	None	None	LFQ-MS1-Intensity_3	Protein	LowComplexity	None	FDR	0.03	"Oxidation (M), Acetyl (Protein N-term)"	Long	Long	Database	Representative_Proteins
+S107	MSFragger	MSBooster + Prophet + Percolator	None	LFQ-MS1-Intensity_3	Peptide	LowComplexity	MBR	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Short	Unipept	Meta4P
+S108	Mascot Server	Prophet	Yes	LFQ-MS2-SC_All	Protein	LowComplexity_Reduced	None	Probability	Probability	"Oxidation (M), Deamidation of NQR, (Glu->pyro-Glu), (Gln->pyro-Glu)"	Long	Long	Database	Representative_Proteins
+S109	MSFragger	Percolator	None	LFQ-MS1-Intensity_3	Protein	LowComplexity	None	FDR	0.01	Oxidation (M)	Long	Short	Database	Representative_Proteins + GroupInflation
+S110	Andromeda	None	None	LFQ-MS1-Intensity_All	Protein	LowComplexity	None	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Average	Database	AmbiguousGroup_Discarded
+S111	Sequest HT + HS Amanda	Inferys + Percolator	None	LFQ-MS1-AUC_3	Protein	LowComplexity	MBR	FDR	0.01	Oxidation (M)	Long	Short	Database	Representative_Proteins
+S112	Casanovo	None	Yes	LFQ-MS1-AUC	Protein	LowComplexity_Reduced	MBR	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Long	Database	None
+S113	Andromeda	None	None	LFQ-MS1-AUC	Protein	LowComplexity	MBR	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Long	Database	None
+S114	Open-pFind	ReRanker	Yes	LFQ-MS1-Intensity	Protein	LowComplexity_Reduced	MBR	FDR	0.01	Open	Short	Long	Database	AmbiguousGroup_Discarded
+S115	PEAKS	None	None	LFQ-MS2-SC_All	Protein	LowComplexity	None	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Average	Database	AmbiguousGroup_Discarded
+S117	pFind	None	None	LFQ-MS1-Intensity	Protein	LowComplexity	None	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Short	Long	Database	AmbiguousGroup_Discarded
+S118	Sequest HT	Percolator	None	LFQ-MS1-AUC_All	Peptide	LowComplexity	None	FDR	0.05	Oxidation (M)	Short	Long	Database Mapping	Unique + WeigthedSplit
+S119A	X!Tandem	MS2Rescore	None	LFQ-MS2-SC_All	Peptide	LowComplexity	None	FDR	0.01	Oxidation (M)	Short	Short	Unipept	LCA
+S119B	X!Tandem	MS2Rescore	None	LFQ-MS2-SC_All	Peptide	LowComplexity	None	FDR	0.01	Oxidation (M)	Short	Short	Unipept + Peptonizer	LCA
+S120	Open-pFind	None	None	LFQ-MS1-Intensity_All	Peptide	LowComplexity	MBR	FDR	0.01	"Oxidation (M), Acetyl (Protein N-term)"	Long	Long	Unipept	LCA
+S121A	MiCId	None	None	LFQ-MS2-SC_All	Taxa	LowComplexity	None	Probability	Probability	NA	Short	Long	Database	EM_Algorithm
+S121B	MiCId	None	None	LFQ-MS2-SC_All	Taxa	NCBI_Bacteria	None	Probability	Probability	NA	Short	Long	Database	EM_Algorithm

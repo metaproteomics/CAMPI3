@@ -1,0 +1,24 @@
+# Rename to .gitignore in the repository root.
+
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# knitr intermediates
+*_cache/
+*_files/
+*.knit.md
+*.utf8.md
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Working copies not meant for the repository
+with_S122/
+_github/
+*.xlsx

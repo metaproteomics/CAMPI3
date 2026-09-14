@@ -1,0 +1,26 @@
+Taxa	PartsMixA	PartsMixB	PartsMixC	PartsMixD	Name	Phylum	Class	Order	Family	Genus	Species	Strain	NCBI_Taxon_ID	CloseGroup
+Organism01	0	0	0	0	Bacteroides vulgatus ATCC 8482	Bacteroidota	Bacteroidia	Bacteroidales	Bacteroidaceae	Phocaeicola	Phocaeicola vulgatus	ATCC 8482	435590	NA
+Organism02	1	1	1	1	Bacteroides ovatus ATCC 8483	Bacteroidota	Bacteroidia	Bacteroidales	Bacteroidaceae	Bacteroides	Bacteroides ovatus	ATCC 8483	411476	NA
+Organism03	1	3	1	1	Paenibacillus sp. OV219	Firmicutes	Bacilli	Bacillales	Paenibacillaceae	Paenibacillus	Paenibacillus sp. OV219	OV219	1884377	NA
+Organism04	1	1	1	1	Burkholderia sp. CF099	Proteobacteria	Betaproteobacteria	Burkholderiales	Burkholderiaceae	Burkholderia	Burkholderia sp. CF099	CF099	1882791	Burkholderia_pair
+Organism05	1	1	1	1	Burkholderia sp. CF145	Proteobacteria	Betaproteobacteria	Burkholderiales	Burkholderiaceae	Burkholderia	Burkholderia sp. CF145	CF145	1882792	Burkholderia_pair
+Organism06	0	0	0	0	Kitasatospora sp. OK780	Actinobacteria	Actinomycetia	Streptomycetales	Streptomycetaceae	Kitasatospora	Kitasatospora sp. OK780	OK780	1882771	NA
+Organism07	0	0	0	0	Elizabethkingia sp. YR214	Bacteroidota	Flavobacteriia	Flavobacteriales	Weeksellaceae	Elizabethkingia	Elizabethkingia sp. YR214	YR214	2135667	NA
+Organism08	1	1	1	1	Niastella sp. CF465	Bacteroidota	Chitinophagia	Chitinophagales	Chitinophagaceae	Niastella	Niastella sp. CF465	CF465	2135684	NA
+Organism09	0	0	0	0	Pseudomonas sp. GV041	Proteobacteria	Gammaproteobacteria	Pseudomonadales	Pseudomonadaceae	Pseudomonas	Pseudomonas sp. GV041	GV041	2135750	NA
+Organism10	1	1	1	1	Kocuria sp. OV113	Actinobacteria	Actinomycetia	Micrococcales	Micrococcaceae	Kocuria	Kocuria sp. OV113	OV113	2135669	NA
+Organism11	1	1	1	1	Novosphingobium sp. GV002	Proteobacteria	Alphaproteobacteria	Sphingomonadales	Sphingomonadaceae	Novosphingobium	Novosphingobium sp. GV002	GV002	2135687	Novosphingobium_pair
+Organism12	1	5	1	1	Novosphingobium sp. GV013	Proteobacteria	Alphaproteobacteria	Sphingomonadales	Sphingomonadaceae	Novosphingobium	Novosphingobium sp. GV013	GV013	2135688	Novosphingobium_pair
+Organism13	0	0	0	0	Pedobacter sp. OV280	Bacteroidota	Sphingobacteriia	Sphingobacteriales	Sphingobacteriaceae	Pedobacter	Pedobacter sp. OV280	OV280	2135471	NA
+Organism14	0	0	0	0	Scandinavium goeteborgense YR018	Proteobacteria	Gammaproteobacteria	Enterobacterales	Enterobacteriaceae	Scandinavium	Scandinavium goeteborgense	YR018	1851514	NA
+Organism15	1	2	1	0	Enterobacter sp. OV724	Proteobacteria	Gammaproteobacteria	Enterobacterales	Enterobacteriaceae	Enterobacter	Enterobacter sp. OV724	OV724	2135505	NA
+Organism16	0	0	0	0	Paenibacillus sp. BK736	Firmicutes	Bacilli	Bacillales	Paenibacillaceae	Paenibacillus	Paenibacillus sp. BK736	BK736	2512154	NA
+Organism17	0	0	0	0	Mycobacterium sp. BK558	Actinobacteria	Actinomycetia	Corynebacteriales	Mycobacteriaceae	Mycobacterium	Mycobacterium sp. BK558	BK558	2512172	NA
+Organism18	1	2	1	1	Stenotrophomonas sp. BK441	Proteobacteria	Gammaproteobacteria	Xanthomonadales	Xanthomonadaceae	Stenotrophomonas	Stenotrophomonas sp. BK441	BK441	2512175	NA
+Organism19	0	0	0	0	Sphingomonas sp. BK036	Proteobacteria	Alphaproteobacteria	Sphingomonadales	Sphingomonadaceae	Sphingomonas	Sphingomonas sp. BK036	BK036	2512122	NA
+Organism20	1	1	1	1	Lysinibacillus sp. BK089	Firmicutes	Bacilli	Bacillales	Bacillaceae	Lysinibacillus	Lysinibacillus sp. BK089	BK089	2512161	NA
+Organism21	1	2	1	1	Leifsonia sp. BK543	Actinobacteria	Actinomycetia	Micrococcales	Microbacteriaceae	Leifsonia	Leifsonia sp. BK543	BK543	2512174	NA
+Organism22	1	1	1	1	Mitsuaria sp. BK041	Proteobacteria	Betaproteobacteria	Burkholderiales	Sphaerotilaceae	Mitsuaria	Mitsuaria sp. BK041	BK041	2587123	NA
+Organism23	1	3	1	1	Mycolicibacterium sp. BK598	Actinobacteria	Actinomycetia	Corynebacteriales	Mycobacteriaceae	Mycolicibacterium	Mycolicibacterium sp. BK598	BK598	2587097	Mycolicibacterium_triplet
+Organism24	1	1	0	1	Mycolicibacterium sp. BK634	Actinobacteria	Actinomycetia	Corynebacteriales	Mycobacteriaceae	Mycolicibacterium	Mycolicibacterium sp. BK634	BK634	2587099	Mycolicibacterium_triplet
+Organism25	1	1	1	1	Mycolicibacterium sp. BK607	Actinobacteria	Actinomycetia	Corynebacteriales	Mycobacteriaceae	Mycolicibacterium	Mycolicibacterium sp. BK607	BK607	2587098	Mycolicibacterium_triplet

@@ -1,0 +1,1182 @@
+---
+title: "CAMPI3 synthetic communities — results"
+author: "bkunath"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+    toc_depth: 3
+    theme: flatly
+    code_folding: hide
+    fig_width: 11
+    fig_height: 6
+  pdf_document:
+    toc: true
+    toc_depth: '3'
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+knitr::opts_chunk$set(fig.height = 7)
+
+library(tidyverse)
+library(here)
+library(knitr)
+library(kableExtra)
+library(ggrepel)
+library(cowplot)
+library(RColorBrewer)
+
+set.seed(123)
+
+# Data tables sit beside this file when working locally, and in ../data once the
+# folder is laid out for the repository. Both layouts are handled, so the same
+# file knits in either place without editing.
+data_dir <- if (dir.exists("../data")) "../data" else "."
+
+c25 <- c(
+  "dodgerblue2", "#E31A1C", "green4", "deeppink4", "#6A3D9A", "#FF7F00",
+  "black", "gold1", "skyblue2", "#FB9A99", "palegreen2", "orchid1",
+  "#CAB2D6", "#FDBF6F", "gray70", "maroon", "chartreuse4", "deeppink1",
+  "blue1", "steelblue4", "darkturquoise", "green1", "yellow4",
+  "darkorange4", "brown3"
+)
+
+mixes <- c("A", "B", "C", "D")
+
+tbl <- function(x, cap) {
+  kable(x, caption = cap) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE)
+}
+
+# ggplot2 does not wrap text: it draws a single line and lets it run off the
+# device, so long subtitles are silently clipped mid-word. labs() is shadowed
+# here by a version that hard-wraps any character title, subtitle or caption,
+# so every plot wraps automatically.
+WRAP_WIDTH <- c(title = 95, subtitle = 125, caption = 125)
+
+labs <- function(...) {
+  args <- list(...)
+  for (nm in intersect(names(args), names(WRAP_WIDTH))) {
+    if (is.character(args[[nm]]) && length(args[[nm]]) == 1) {
+      args[[nm]] <- paste(strwrap(args[[nm]], width = WRAP_WIDTH[[nm]]),
+                          collapse = "\n")
+    }
+  }
+  do.call(ggplot2::labs, args)
+}
+```
+
+```{r load-reference}
+norm_taxa <- function(x) gsub("_", "", x)
+
+design <- read_tsv(file.path(data_dir, "Design_Synthethic.txt"),
+                   show_col_types = FALSE) %>%
+  mutate(Taxa = norm_taxa(Taxa)) %>%
+  pivot_longer(-Taxa, names_to = "Mix", values_to = "TruePct")
+
+lineage <- read_tsv(file.path(data_dir, "Taxa_Lineage.txt"),
+                    show_col_types = FALSE) %>%
+  mutate(Taxa = norm_taxa(Taxa),
+         CloseGroup = na_if(as.character(CloseGroup), "NA"))
+
+ever_present <- design %>%
+  group_by(Taxa) %>%
+  summarise(EverPresent = any(TruePct > 0), .groups = "drop")
+
+meta <- read_tsv(file.path(data_dir, "CAMPI3_Synth_ParametersTable_Final.txt"),
+                 show_col_types = FALSE)
+
+gooddb_subs <- read_tsv(file.path(data_dir, "CAMPI3_ParametersTable_GoodDB.txt"),
+                        show_col_types = FALSE)$Submission
+
+meta <- meta %>% mutate(GoodDB = Submission %in% gooddb_subs)
+
+load_mix <- function(mix) {
+  read_tsv(file.path(data_dir, sprintf("Results_Mix%s_Consolidated.txt", mix)),
+           show_col_types = FALSE) %>%
+    mutate(Taxa = norm_taxa(Taxa)) %>%
+    pivot_longer(-c(Taxa, GroundTruth),
+                 names_to = "Submission", values_to = "Reported") %>%
+    mutate(Mix = paste0("Mix", mix))
+}
+
+raw <- map_dfr(mixes, load_mix)
+
+all_subs   <- sort(unique(raw$Submission))
+sub_colors <- setNames(rep(c25, length.out = length(all_subs)), all_subs)
+
+org <- raw %>%
+  filter(str_starts(Taxa, "Organism")) %>%
+  select(-GroundTruth) %>%
+  left_join(design,  by = c("Taxa", "Mix")) %>%
+  left_join(lineage %>% select(Taxa, Name, Phylum, Class, Order, Family,
+                               Genus, Species, Strain, CloseGroup),
+            by = "Taxa") %>%
+  left_join(ever_present, by = "Taxa") %>%
+  left_join(meta %>% select(Submission, GoodDB), by = "Submission")
+```
+
+# Overview
+
+This report scores the CAMPI3 synthetic-community submissions against the known design and
+asks which methodological choices drive the differences between them.
+
+The way the benchmark dataset was produced led to four accuracy axes.
+The axes are quantification (compositional distance to the reference), detection (presence and absence),
+specificity (signal sent to organisms that were never in any mix), and abstention (signal the participant explicitly declined to assign).
+
+
+
+```{r overview-table}
+tibble(
+  Quantity = c("Submissions (full set)", "Submissions (GoodDB subset)",
+               "Mixes", "Candidate organisms in database",
+               "Organisms present in at least one mix",
+               "Organisms never present in any mix"),
+  Value = c(length(all_subs), sum(meta$GoodDB), length(mixes),
+            n_distinct(design$Taxa),
+            sum(ever_present$EverPresent),
+            sum(!ever_present$EverPresent))
+) %>% tbl("Scope of the analysis")
+```
+
+---
+
+# 1. Benchmark description: what each mix actually tests
+
+The four mixes are not four independent replicates. Mixes A, C and D are all equimolar and
+differ only in which single organism is dropped; Mix B is the only graded mix. That has a direct
+consequence: in the equimolar mixes the ground truth takes only two values, so any
+correlation-based metric computed there is a point-biserial correlation, which is to say a
+detection metric wearing a quantification metric's clothes. **Quantification is only
+meaningfully testable on Mix B.**
+
+```{r design-summary}
+design %>%
+  group_by(Mix) %>%
+  summarise(
+    `Organisms present` = sum(TruePct > 0),
+    `Distinct truth values` = n_distinct(TruePct[TruePct > 0]),
+    `Range (%)` = sprintf("%.2f to %.2f", min(TruePct[TruePct > 0]), max(TruePct[TruePct > 0])),
+    .groups = "drop"
+  ) %>%
+  mutate(Design = if_else(`Distinct truth values` == 1, "equimolar", "graded")) %>%
+  tbl("Design of each mix")
+```
+
+Three groups of strains were chosen for near-identical proteomes and are expected to be hard or
+impossible to resolve. The numbers below are mixing ratios in parts, so a percentage is a
+taxon's parts divided by the mix total.
+
+```{r design-contrasts}
+lineage %>%
+  filter(!is.na(CloseGroup)) %>%
+  select(CloseGroup, Taxa, Name, PartsMixA, PartsMixB, PartsMixC, PartsMixD) %>%
+  arrange(CloseGroup, Taxa) %>%
+  tbl("Deliberately unresolvable groups, as design parts. The Burkholderia pair is 1:1 in every mix; Novosphingobium is 1:5 in Mix B only; Mycolicibacterium is 3:1:1 in Mix B and 1:0:1 in Mix C. Mix B is therefore the only ratio contrast and Mix C the only within-group absence contrast")
+```
+
+Nine organisms are in the database but in none of the mixes. They are 36% of the reference set
+and were included deliberately as decoys, which makes any signal landing on them misassignment
+by definition. Five have a close relative that *was* present, so signal reaching them most
+likely bled across from that relative; the other four have no present relative at any rank.
+
+```{r decoy-classification}
+present_fam <- org %>% filter(TruePct > 0) %>% distinct(Mix, Family) %>% mutate(FamPresent = TRUE)
+present_gen <- org %>% filter(TruePct > 0) %>% distinct(Mix, Genus)  %>% mutate(GenPresent = TRUE)
+
+absent_class <- org %>%
+  filter(TruePct == 0) %>%
+  distinct(Mix, Taxa, Name, Genus, Family, EverPresent) %>%
+  left_join(present_fam, by = c("Mix", "Family")) %>%
+  left_join(present_gen, by = c("Mix", "Genus")) %>%
+  mutate(
+    FamPresent = coalesce(FamPresent, FALSE),
+    GenPresent = coalesce(GenPresent, FALSE),
+    AbsenceType = if_else(EverPresent, "Absent in this mix only", "Never present (decoy)"),
+    DecoyClass = factor(case_when(
+      GenPresent ~ "Same genus as a present organism",
+      FamPresent ~ "Same family as a present organism",
+      TRUE       ~ "No close present relative"
+    ), levels = c("Same genus as a present organism",
+                  "Same family as a present organism",
+                  "No close present relative"))
+  )
+
+absent_class %>%
+  filter(Mix == "MixA") %>%
+  select(Taxa, Name, Genus, Family, AbsenceType, DecoyClass) %>%
+  arrange(DecoyClass, Taxa) %>%
+  tbl("Absent organisms in Mix A, classified. The classification is recomputed per mix, so Organism14 changes class in Mix D once Enterobacter drops out")
+```
+
+---
+
+# 2. Which reference should we score against?
+
+Several per-organism deviations from the design are essentially universal across submissions.
+If independently built pipelines agree closely with one another while all disagreeing with the
+design, the design may not be the composition that reached the instrument, and scoring against
+it would penalise pipelines for being right. This section tests that before any scoring is done.
+
+## Why a strain-level consensus cannot be the reference
+
+The obvious construction, a per-taxon median across submissions, fails, and the way it fails is
+itself informative.
+
+For an organism with no near-identical twin the nineteen estimates cluster and the median
+describes that cluster. For a close group they do not cluster: many submissions give a pair's
+entire mass to one member, and although they do not all choose the same member there is a
+majority, so the values are bimodal. A median of a bimodal distribution does not describe the
+middle of anything, it reports whichever mode holds more than half the weight. The result is a
+"reference" that assigns Organism11 2.25 times its true value and Organism12 0.02 times its own,
+and the Mycolicibacterium triplet 0.99, 0.29 and 0.01.
+
+Such a reference would reward exactly the behaviour this benchmark exists to identify as a
+failure, marking a pipeline that split a pair correctly as wrong and one that collapsed onto the
+popular member as right. It is therefore not used.
+
+## The genus-level consensus and the corrected reference
+
+At genus rank the members of each close group merge, so a pipeline that split a pair and one
+that collapsed it report the same genus total. The bimodality disappears and the median becomes
+usable. That genus consensus is used to build a **corrected reference**: each organism's design
+value is scaled by its genus factor, so the correction applies at the rank the data can support
+while the within-group proportions, which the data cannot resolve, are taken from the design
+unchanged.
+
+> **The design remains the primary reference throughout.** The corrected version is reported as
+> a *sensitivity analysis* only. If a genus deviates because every pipeline makes the same
+> error, correcting the design towards the consensus writes that error into the ground truth,
+> and a pipeline that got the taxon right would then be scored as wrong.
+
+```{r committed-composition}
+# The committed composition: the 25 organism rows only, renormalised to 100%
+# after discarding Ambiguous and Other. That discarded fraction is not lost, it
+# becomes the coverage measure in section 3. Renormalising also makes every
+# metric insensitive to S121B's non-closure.
+comp <- org %>%
+  group_by(Mix, Submission) %>%
+  mutate(P = Reported / na_if(sum(Reported, na.rm = TRUE), 0) * 100) %>%
+  ungroup()
+
+consensus_genus <- comp %>%
+  filter(GoodDB) %>%
+  group_by(Mix, Submission, Genus) %>%
+  summarise(PG = sum(P, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Mix, Genus) %>%
+  summarise(ConsGenus = median(PG, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Mix) %>%
+  mutate(ConsGenus = ConsGenus / sum(ConsGenus) * 100) %>%
+  ungroup()
+
+design_genus <- design %>%
+  left_join(lineage %>% select(Taxa, Genus), by = "Taxa") %>%
+  group_by(Mix, Genus) %>%
+  summarise(DesGenus = sum(TruePct), .groups = "drop")
+
+corr <- design_genus %>%
+  left_join(consensus_genus, by = c("Mix", "Genus")) %>%
+  mutate(ConsGenus = coalesce(ConsGenus, 0),
+         Factor = if_else(DesGenus > 0, ConsGenus / DesGenus, NA_real_))
+
+# Carried down to strain level. Every member of a genus receives the same
+# factor, so the design's within-group proportions survive untouched. Organisms
+# absent from a mix stay at zero: signal on them is misassignment, not evidence
+# that the sample contained them.
+ref_corrected <- design %>%
+  left_join(lineage %>% select(Taxa, Genus), by = "Taxa") %>%
+  left_join(corr %>% select(Mix, Genus, Factor), by = c("Mix", "Genus")) %>%
+  mutate(RefRaw = TruePct * coalesce(Factor, 0)) %>%
+  group_by(Mix) %>%
+  mutate(RefCorr = RefRaw / sum(RefRaw) * 100) %>%
+  ungroup() %>%
+  select(Mix, Taxa, RefCorr)
+```
+
+```{r corrected-reference-table}
+corr %>%
+  filter(DesGenus > 0) %>%
+  group_by(Genus) %>%
+  summarise(`Mean factor` = round(mean(Factor, na.rm = TRUE), 2),
+            `Min` = round(min(Factor, na.rm = TRUE), 2),
+            `Max` = round(max(Factor, na.rm = TRUE), 2),
+            `Mixes outside 0.67-1.5x` = sum(Factor < 0.67 | Factor > 1.5, na.rm = TRUE),
+            .groups = "drop") %>%
+  arrange(`Mean factor`) %>%
+  tbl("Genus-level correction factors, consensus divided by design. Genera outside the bounds in all four mixes are where the submissions collectively depart from the design")
+```
+
+The sanity check the construction rests on is **Mycolicibacterium at 1.00**. At strain rank the
+consensus for that triplet looked catastrophic; at genus rank the total is exactly right. The
+triplet was mixed as designed and what the pipelines cannot do is divide it. A strain-level
+consensus measures tie-breaks; a genus-level one measures the sample.
+
+Note also that the composition is closed, so mass genuinely missing from one taxon inflates
+every other proportionally. The Bacillales deficit alone removes roughly nine percentage points
+of the community, pushing the typical genus up by about a tenth. Factors should be read against
+each other rather than against 1: a genus at 1.10 is unremarkable.
+
+## Is the mass missing, or has it moved?
+
+A large deviation has two quite different causes, and the factor alone cannot separate them.
+Either the organism's peptides were not in the sample in the designed amount, or they were
+present and attributed to a different taxon. Only the first is a discrepancy between design and
+sample; the second is an analysis error shared across pipelines because they share a database.
+
+The two are separable by aggregation. Mass that merely moved between genera reappears once the
+taxa are aggregated to the rank containing both donor and recipient; mass that is absent stays
+absent at every rank.
+
+```{r order-balance-table}
+consensus_order <- comp %>%
+  filter(GoodDB) %>%
+  group_by(Mix, Submission, Order) %>%
+  summarise(PO = sum(P, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Mix, Order) %>%
+  summarise(ConsOrder = median(PO, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Mix) %>%
+  mutate(ConsOrder = ConsOrder / sum(ConsOrder) * 100) %>%
+  ungroup()
+
+order_factor <- design %>%
+  left_join(lineage %>% select(Taxa, Order), by = "Taxa") %>%
+  group_by(Mix, Order) %>%
+  summarise(DesOrder = sum(TruePct), .groups = "drop") %>%
+  filter(DesOrder > 0) %>%
+  left_join(consensus_order, by = c("Mix", "Order")) %>%
+  mutate(OrderFactor = coalesce(ConsOrder, 0) / DesOrder)
+
+balance <- corr %>%
+  filter(DesGenus > 0) %>%
+  left_join(lineage %>% distinct(Genus, Order), by = "Genus") %>%
+  left_join(order_factor %>% select(Mix, Order, OrderFactor), by = c("Mix", "Order"))
+
+balance %>%
+  group_by(Order, Genus) %>%
+  summarise(`Genus factor` = round(mean(Factor, na.rm = TRUE), 2),
+            `Order factor` = round(mean(OrderFactor, na.rm = TRUE), 2),
+            .groups = "drop") %>%
+  mutate(Reading = case_when(
+    abs(log2(`Genus factor`)) < 0.585 ~ "within 1.5x at genus rank",
+    abs(log2(`Order factor`)) < 0.3   ~ "redistributed within the order",
+    `Genus factor` < 1                ~ "deficit persists at order rank",
+    TRUE                              ~ "excess persists at order rank"
+  )) %>%
+  arrange(Order, Genus) %>%
+  tbl("Genus and order factors side by side. A genus far from 1 whose order is near 1 has lost or gained mass to a neighbour; a genus far from 1 whose order is also far from 1 reflects something upstream of the analysis")
+```
+
+**Bacillales is genuinely missing.** Lysinibacillus and Paenibacillus are at 0.27 and 0.28 at
+genus rank and Bacillales as a whole at 0.27. The deficit does not shrink on aggregation, so the
+mass is not in the data at any rank. This is the one to take to the wet lab, and no pipeline
+could have fixed it.
+
+**Burkholderiales was redistributed.** Burkholderia is at 0.61 and Mitsuaria at 2.14, but the
+order containing both is at 1.10, the closure baseline. The mass is present and correctly
+assigned at order rank; only the division between two families fails. This is the case where
+correcting the design towards the consensus would have been wrong.
+
+**Bacteroidales is an excess that survives aggregation.** Bacteroides is at 1.64 with its order
+at 1.69, and the only other member of that order is a never-present decoy, so nothing is losing
+out to it. Against the 1.10 baseline this is a genuine excess of about one and a half fold; the
+likeliest explanations are database over-representation for a well-annotated type strain, or
+higher identification efficiency.
+
+---
+
+# 3. Three-way mass accounting
+
+Every submission distributes 100% of its signal into four destinations: organisms that really
+were in the mix, reference organisms that were not, signal explicitly declared unresolvable, and
+signal given to taxa outside the 25-organism reference set. Reporting all four is the cleanest
+description of what a pipeline did, and it makes the abstention trade-off visible rather than
+burying it inside an error term.
+
+**Read every percentage in this section as a share of everything the submission reported.**
+Section 4 uses a different denominator, the committed composition only, so for a submission that
+abstained on 40% of its signal the same misassignment appears about 1.7 times larger there.
+
+```{r mass-accounting}
+accounting <- raw %>%
+  left_join(design, by = c("Taxa", "Mix")) %>%
+  group_by(Mix, Submission) %>%
+  summarise(
+    Total        = sum(Reported, na.rm = TRUE),
+    Ambiguous    = sum(Reported[Taxa == "Ambiguous"], na.rm = TRUE),
+    OtherTaxa    = sum(Reported[Taxa == "Other"], na.rm = TRUE),
+    OnPresent    = sum(Reported[str_starts(Taxa, "Organism") & TruePct >  0], na.rm = TRUE),
+    OnAbsent     = sum(Reported[str_starts(Taxa, "Organism") & TruePct == 0], na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(across(c(Ambiguous, OtherTaxa, OnPresent, OnAbsent), ~ .x / Total * 100),
+         Coverage = OnPresent + OnAbsent)
+```
+
+```{r mass-accounting-plot, fig.height=8}
+accounting %>%
+  select(Mix, Submission, `Assigned to present organisms` = OnPresent,
+         `Assigned to absent organisms` = OnAbsent,
+         `Declared ambiguous` = Ambiguous,
+         `Assigned outside reference set` = OtherTaxa) %>%
+  pivot_longer(-c(Mix, Submission), names_to = "Destination", values_to = "Pct") %>%
+  mutate(Destination = factor(Destination, levels = c(
+    "Assigned to present organisms", "Assigned to absent organisms",
+    "Declared ambiguous", "Assigned outside reference set"))) %>%
+  ggplot(aes(x = Submission, y = Pct, fill = Destination)) +
+  geom_col(width = 0.8) +
+  facet_wrap(~ Mix, ncol = 1) +
+  scale_fill_manual(values = c("#2ca02c", "#E31A1C", "#7f7f7f", "#FF7F00")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "top") +
+  labs(title = "Where each submission's signal went",
+       subtitle = "Every bar totals 100% of what that submission reported for that mix. Green is signal placed on organisms that really were in the mix, red on reference organisms that were not, grey is signal explicitly declared unresolvable, and orange is signal given to taxa outside the reference set. Only green is right; the other three are wrong in three different ways",
+       x = NULL, y = "% of reported signal", fill = NULL)
+```
+
+```{r abstention-tradeoff, fig.height=6}
+accounting %>%
+  mutate(Unresolved = Ambiguous + OtherTaxa) %>%
+  ggplot(aes(x = Unresolved, y = OnAbsent, colour = Mix, label = Submission)) +
+  geom_point(size = 3, alpha = 0.9) +
+  geom_text_repel(size = 2.6, max.overlaps = 25, show.legend = FALSE) +
+  scale_colour_brewer(palette = "Set1") +
+  theme_minimal() +
+  labs(title = "The abstention trade-off",
+       subtitle = "Each point is one submission in one mix. Horizontal position is how much signal it declined to place on a reference organism; vertical position is how much it put on reference organisms that were not in the mix. A pipeline that commits to everything has no choice but to place uncertain signal somewhere, so the expectation is a downward trend from top left to bottom right",
+       x = "Declared unresolvable or assigned outside the reference set (% of reported signal)",
+       y = "Misassigned to reference organisms that were absent (% of reported signal)")
+```
+
+```{r coverage-table}
+accounting %>%
+  group_by(Submission) %>%
+  summarise(
+    Coverage = round(mean(Coverage), 1),
+    Ambiguous = round(mean(Ambiguous), 1),
+    `Outside reference` = round(mean(OtherTaxa), 1),
+    `On absent organisms` = round(mean(OnAbsent), 2),
+    .groups = "drop"
+  ) %>%
+  left_join(meta %>% select(Submission, GoodDB, Taxonomic_Annotation,
+                            Taxonomic_Resolution), by = "Submission") %>%
+  arrange(desc(Coverage)) %>%
+  tbl("Mass accounting averaged across the four mixes (percentages of reported signal)")
+```
+
+### What the accounting shows
+
+**The trade-off is real.** The three submissions that abstain most heavily, S114 at 45.8%
+ambiguous, S115 at 41.9% and S104 at 40.9%, have the lowest misassignment of any pipeline that
+committed to anything: 1.78%, 0.29% and 0.61%. At the other end S107 and S102A commit to 100% of
+their signal and put 16.58% and 11.57% of it on organisms that were never in the mix. You do not
+misassign what you decline to assign, and a scoring scheme that treated abstention as error
+would have hidden that.
+
+**But the trade-off is not a law, and one submission proves it.** S121A commits 99.1% of its
+signal and misassigns **0.00%**. Being both decisive and clean is possible, which means the
+frontier the others sit on reflects their methods rather than an information-theoretic limit.
+
+**A third strategy is visible in the four non-GoodDB submissions**, and it is not abstention.
+Their coverage is low, 82.0% for S119A down to 60.7% for S121B, but with the exception of S121B
+almost none of that is declared ambiguity. It is signal assigned to real taxa that were not in
+the reference set, 18.0% to 31.7% of everything they reported. Searching an unrestricted taxonomy
+does not leave a pipeline uncertain, it leaves it confidently wrong about which organism it is
+looking at.
+
+---
+
+# 4. Specificity: where does misassigned signal go?
+
+Signal landing on the nine never-present organisms is misassignment by definition, with no
+threshold, pseudocount or normalisation choice involved, which makes this the cleanest
+specificity measure available. Splitting it by whether the decoy had a present relative
+separates cross-mapping, a taxonomic resolution problem, from unexplained false identification,
+which would point at FDR control instead.
+
+**Percentages here are shares of the committed composition**, not of everything reported as in
+section 3. This section asks how clean the part a pipeline *did* commit to was, having already
+credited it in section 3 for the part it declined.
+
+```{r offtarget}
+offtarget <- comp %>%
+  filter(TruePct == 0) %>%
+  left_join(absent_class %>% select(Mix, Taxa, AbsenceType, DecoyClass),
+            by = c("Mix", "Taxa"))
+
+offtarget_sum <- offtarget %>%
+  filter(AbsenceType == "Never present (decoy)") %>%
+  group_by(Mix, Submission, DecoyClass) %>%
+  summarise(Pct = sum(P, na.rm = TRUE), .groups = "drop")
+```
+
+```{r offtarget-table}
+offtarget_sum %>%
+  group_by(Submission, DecoyClass) %>%
+  summarise(Pct = mean(Pct, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = DecoyClass, values_from = Pct, values_fill = 0,
+              names_sort = TRUE) %>%
+  mutate(Total = rowSums(across(where(is.numeric)))) %>%
+  mutate(`% of it from a relative` =
+           round(100 * (Total - .data[["No close present relative"]]) /
+                   pmax(Total, 1e-9))) %>%
+  mutate(across(where(is.numeric) & !matches("% of it"), ~ round(.x, 2))) %>%
+  arrange(desc(Total)) %>%
+  tbl("How much each submission misassigns onto never-present organisms, averaged across the four mixes, as a percentage of the committed composition")
+```
+
+```{r offtarget-plot, fig.height=7}
+offtarget_sum %>%
+  ggplot(aes(x = reorder(Submission, Pct, FUN = sum), y = Pct, fill = DecoyClass)) +
+  geom_col(width = 0.8) +
+  facet_wrap(~ Mix, nrow = 1) +
+  coord_flip() +
+  scale_fill_manual(values = c("#E31A1C", "#FF7F00", "#6A3D9A"), drop = FALSE) +
+  theme_minimal() +
+  theme(legend.position = "top") +
+  labs(title = "How much each submission misassigns",
+       subtitle = "Bar length is total misassignment onto the nine decoy organisms, as a share of the composition the submission committed to. Colour splits it by whether the decoy had a relative that was genuinely present: red and orange are signal bleeding across from a relative, purple is signal that cannot be explained that way",
+       x = NULL, y = "% of committed composition", fill = NULL)
+```
+
+The companion question is where that signal lands. Averaged over all mixes and submissions the
+picture is simple enough to read from one table and one panel: the decoys that catch signal are
+those sitting closest to a present relative, and the four with no present relative are largely
+ignored.
+
+```{r sink-table}
+sinks <- offtarget %>%
+  filter(AbsenceType == "Never present (decoy)") %>%
+  group_by(Taxa, Name, Genus, DecoyClass) %>%
+  summarise(Mean = mean(P, na.rm = TRUE),
+            Max  = max(P, na.rm = TRUE), .groups = "drop")
+
+sinks %>%
+  mutate(across(c(Mean, Max), ~ round(.x, 2))) %>%
+  select(Genus, `Decoy organism` = Name, `Relationship to a present organism` = DecoyClass,
+         `Mean across submissions (%)` = Mean, `Worst submission (%)` = Max) %>%
+  arrange(desc(`Mean across submissions (%)`)) %>%
+  tbl("Where misassigned signal lands. Averaged across all four mixes and all submissions")
+```
+
+```{r offtarget-sinks, fig.height=5}
+# Averaged across mixes and shown as the mean rather than the median. The four
+# per-mix panels were near-identical, and the median is zero for most decoys
+# because most submissions place nothing on them, which left the bars invisible
+# and the figure unreadable. The mean is the informative summary here and the
+# cross marks the worst single submission.
+ggplot(sinks, aes(x = reorder(Genus, Mean), y = Mean, fill = DecoyClass)) +
+  geom_col(width = 0.7) +
+  geom_point(aes(y = Max), shape = 4, size = 2.4, stroke = 0.9) +
+  coord_flip() +
+  scale_fill_manual(values = c("#E31A1C", "#FF7F00", "#6A3D9A"), drop = FALSE) +
+  theme_minimal() +
+  theme(legend.position = "top") +
+  labs(title = "Which never-present organisms absorb misassigned signal",
+       subtitle = "Bars are the mean across all submissions and mixes; crosses mark the single worst submission. A tall bar is a decoy that catches signal from most pipelines rather than from one outlier",
+       x = NULL, y = "% of committed composition", fill = NULL)
+```
+
+### What the specificity results show
+
+**Among the GoodDB submissions, misassignment is overwhelmingly cross-mapping rather than
+spurious identification.** The share coming from a relative is 76% for S107, 85% for S102A, 81%
+for S109, 99% for S105 and 100% for S121B. The pipelines do not have an identification problem;
+they have an attribution problem.
+
+**The non-GoodDB submissions invert that pattern.** Only 12% of S119B's misassignment and 28% of
+S119A's comes from a relative. Restricting a search to the provided reference forces errors onto
+near neighbours, whereas an unrestricted taxonomy lets them fall anywhere.
+
+**The worst offenders commit to everything.** S107 at 14.35% and S102A at 11.54% of their
+committed composition sit far above the rest of the GoodDB field, and both declared nothing
+ambiguous. **S121A misassigns nothing at all**, 0.00% across all four mixes.
+
+**This is where the decoy design pays for itself.** Without the nine never-present organisms
+none of this would be measurable: misassignment would be invisible, buried inside the abundance
+estimates for organisms that really were present.
+
+---
+
+# 5. Quantification accuracy at strain and genus rank
+
+Twenty-two of the twenty-five organisms are unnamed species written as `Genus sp. STRAIN`, so
+the species rank already contains the strain and adds nothing. Family and above are too
+permissive to claim. Genus is the informative ceiling, and collapsing to it merges exactly the
+three unresolvable groups and nothing else, taking 25 taxa to 20 genera.
+
+That makes the **strain-to-genus gain** a useful diagnostic, but it cannot be read alone: a gain
+near zero means either that a pipeline was already at its genus ceiling because it resolved the
+close groups, or that its error is entirely cross-genus so aggregation has nothing to recover.
+It is therefore plotted against genus accuracy rather than strain accuracy.
+
+**This section is restricted to the GoodDB subset.** The four non-GoodDB submissions reported at
+genus rank and their strain values were imputed during curation, so strain scoring is
+meaningless for them.
+
+**Metric.** Bray-Curtis dissimilarity between the committed composition and the reference. For
+two vectors each summing to 100 this is half the L1 distance divided by 100, the same quantity
+CAMI reports as the L1 norm, rescaled to 0 to 1. It needs no pseudocount, log transform or
+arbitrary normalisation.
+
+```{r accuracy-functions}
+bray_curtis <- function(p, q) {
+  ok <- !is.na(p) & !is.na(q)
+  if (!any(ok)) return(NA_real_)
+  sum(abs(p[ok] - q[ok])) / sum(p[ok] + q[ok])
+}
+
+accuracy_at_rank <- function(df, rank_col, ref_col) {
+  df %>%
+    group_by(Mix, Submission, Rank = .data[[rank_col]]) %>%
+    summarise(Obs = sum(P, na.rm = TRUE),
+              Ref = sum(.data[[ref_col]], na.rm = TRUE), .groups = "drop") %>%
+    group_by(Mix, Submission) %>%
+    summarise(BC = bray_curtis(Obs, Ref), .groups = "drop")
+}
+
+comp_ref <- comp %>%
+  left_join(ref_corrected, by = c("Mix", "Taxa"))
+
+acc <- bind_rows(
+  accuracy_at_rank(comp_ref, "Taxa",  "TruePct") %>% mutate(Rank = "Strain", Reference = "Design"),
+  accuracy_at_rank(comp_ref, "Genus", "TruePct") %>% mutate(Rank = "Genus",  Reference = "Design"),
+  accuracy_at_rank(comp_ref, "Taxa",  "RefCorr") %>% mutate(Rank = "Strain", Reference = "Corrected"),
+  accuracy_at_rank(comp_ref, "Genus", "RefCorr") %>% mutate(Rank = "Genus",  Reference = "Corrected")
+) %>%
+  mutate(Accuracy = 1 - BC) %>%
+  left_join(meta %>% select(Submission, GoodDB), by = "Submission") %>%
+  filter(GoodDB)
+```
+
+```{r group-behaviour}
+# ---------------------------------------------------------------------------
+# What did each pipeline actually DO with the close groups? Classified from
+# mechanistic quantities rather than from the accuracy metrics, so the label is
+# not derived from the numbers it is later used to explain.
+#
+#   Recovery   how much of the group's expected mass came back anywhere within
+#              the group, regardless of which member received it.
+#   SplitAcc   how close the within-group composition is to the TRUE split.
+#   EvenAcc    how close it is to a UNIFORM split.
+#
+# The last is what makes the classification honest. In the equimolar mixes the
+# true within-group split IS uniform, so a pipeline that shares ambiguous mass
+# out equally scores a perfect SplitAcc while having resolved nothing. Only
+# where the true ratio is uneven can the two be told apart: Mix B (1:5 and
+# 3:1:1) and Mix C (1:0:1).
+# ---------------------------------------------------------------------------
+RECOVERY_MIN   <- 0.25
+SPLIT_RESOLVED <- 0.80
+EVEN_MIN       <- 0.93
+
+group_behaviour <- comp %>%
+  filter(GoodDB, !is.na(CloseGroup)) %>%
+  group_by(Mix, Submission, CloseGroup) %>%
+  summarise(
+    ObsTotal  = sum(P, na.rm = TRUE),
+    RefTotal  = sum(TruePct),
+    ObsWithin = list(P),
+    RefWithin = list(TruePct),
+    k         = n(),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Recovery = ObsTotal / RefTotal,
+    SplitAcc = map2_dbl(ObsWithin, RefWithin, function(o, r) {
+      if (sum(o, na.rm = TRUE) <= 0 || sum(r) <= 0) return(NA_real_)
+      1 - bray_curtis(o / sum(o, na.rm = TRUE) * 100, r / sum(r) * 100)
+    }),
+    EvenAcc = map2_dbl(ObsWithin, k, function(o, kk) {
+      if (sum(o, na.rm = TRUE) <= 0) return(NA_real_)
+      1 - bray_curtis(o / sum(o, na.rm = TRUE) * 100, rep(100 / kk, kk))
+    }),
+    RefEven = map2_dbl(RefWithin, k, function(r, kk) {
+      if (sum(r) <= 0) return(NA_real_)
+      1 - bray_curtis(r / sum(r) * 100, rep(100 / kk, kk))
+    }),
+    Informative = RefEven < 0.99
+  ) %>%
+  select(-ObsWithin, -RefWithin)
+
+behaviour_group <- group_behaviour %>%
+  group_by(Submission, CloseGroup) %>%
+  summarise(
+    Recovery    = median(Recovery, na.rm = TRUE),
+    nInform     = sum(Informative),
+    SplitAcc_i  = if (any(Informative)) median(SplitAcc[Informative], na.rm = TRUE) else NA_real_,
+    EvenAcc_i   = if (any(Informative)) median(EvenAcc[Informative],  na.rm = TRUE) else NA_real_,
+    EvenAcc_all = median(EvenAcc, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(Behaviour = factor(case_when(
+    Recovery < RECOVERY_MIN                ~ "Lost",
+    nInform == 0 & EvenAcc_all >= EVEN_MIN ~ "Distributed (untestable)",
+    nInform == 0                           ~ "Collapsed",
+    SplitAcc_i >= SPLIT_RESOLVED           ~ "Resolved",
+    EvenAcc_i  >= EVEN_MIN                 ~ "Even split",
+    TRUE                                   ~ "Collapsed"
+  ), levels = c("Resolved", "Even split", "Distributed (untestable)",
+                "Collapsed", "Lost")))
+
+behaviour <- behaviour_group %>%
+  group_by(Submission) %>%
+  summarise(nResolved  = sum(Behaviour == "Resolved"),
+            nEven      = sum(Behaviour == "Even split"),
+            nCollapsed = sum(Behaviour == "Collapsed"),
+            nLost      = sum(Behaviour == "Lost"),
+            .groups = "drop") %>%
+  mutate(Behaviour = factor(case_when(
+    nLost      >= 2 ~ "Lost",
+    nCollapsed >= 2 ~ "Collapsed",
+    nResolved  >= 1 ~ "Resolved",
+    nEven      >= 1 ~ "Even split",
+    TRUE            ~ "Mixed"
+  ), levels = c("Resolved", "Even split", "Mixed", "Collapsed", "Lost")))
+
+behaviour_group %>%
+  select(Submission, CloseGroup, Behaviour) %>%
+  pivot_wider(names_from = CloseGroup, values_from = Behaviour) %>%
+  left_join(behaviour %>% select(Submission, nResolved, nEven, nCollapsed,
+                                 Overall = Behaviour), by = "Submission") %>%
+  arrange(Overall, Submission) %>%
+  tbl("What each pipeline did with each close group. Resolved and Even split are decided on the informative mixes only; Burkholderia is 1:1 in every mix and so cannot distinguish the two")
+```
+
+```{r behaviour-summary}
+behaviour_group %>%
+  count(CloseGroup, Behaviour, .drop = FALSE) %>%
+  pivot_wider(names_from = Behaviour, values_from = n, values_fill = 0) %>%
+  tbl("Number of GoodDB submissions showing each behaviour, per close group")
+```
+
+```{r accuracy-plot, fig.height=8}
+acc %>%
+  filter(Reference == "Design") %>%
+  ggplot(aes(x = reorder(Submission, Accuracy, FUN = median), y = Accuracy,
+             colour = Rank, shape = Mix)) +
+  geom_point(size = 2.6, alpha = 0.9, position = position_dodge(width = 0.5)) +
+  coord_flip() +
+  scale_colour_manual(values = c(Strain = "#E31A1C", Genus = "dodgerblue2")) +
+  theme_minimal() +
+  labs(title = "Compositional accuracy against the design, at strain and genus rank",
+       subtitle = "1 minus Bray-Curtis dissimilarity. The gap between the two colours for a given submission is the strain-to-genus gain",
+       x = NULL, y = "Accuracy (1 - Bray-Curtis)")
+```
+
+```{r strain-genus-gain, fig.height=6}
+gain <- acc %>%
+  filter(Reference == "Design") %>%
+  select(Mix, Submission, Rank, Accuracy) %>%
+  pivot_wider(names_from = Rank, values_from = Accuracy) %>%
+  mutate(Gain = Genus - Strain)
+
+gain %>%
+  left_join(behaviour %>% select(Submission, Behaviour), by = "Submission") %>%
+  ggplot(aes(x = Genus, y = Gain, colour = Behaviour, label = Submission)) +
+  geom_hline(yintercept = 0.05, linetype = "dashed", colour = "grey70") +
+  geom_point(size = 3, alpha = 0.9) +
+  geom_text_repel(size = 2.5, max.overlaps = 25, show.legend = FALSE) +
+  facet_wrap(~ Mix, nrow = 1) +
+  scale_colour_manual(values = c(Resolved = "#2ca02c", `Even split` = "dodgerblue2",
+                                 Mixed = "#6A3D9A", Collapsed = "#FF7F00",
+                                 Lost = "#E31A1C"), drop = FALSE) +
+  theme_minimal() +
+  theme(legend.position = "bottom") +
+  labs(title = "Genus-level accuracy against the gain from collapsing to genus",
+       subtitle = "Top right: mass in the right genus but on the wrong member, recoverable by aggregating. Bottom right: the close groups were resolved, so strain level is already at the genus ceiling. Bottom left: little gain because the error is cross-genus and aggregation cannot recover it. Colour is assigned independently, from what the pipeline did to the close groups",
+       x = "Genus-level accuracy", y = "Gain from genus aggregation",
+       colour = "Close-group behaviour")
+```
+
+```{r accuracy-table}
+acc %>%
+  filter(Reference == "Design") %>%
+  select(Submission, Mix, Rank, Accuracy) %>%
+  pivot_wider(names_from = c(Rank, Mix), values_from = Accuracy) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3))) %>%
+  left_join(gain %>% group_by(Submission) %>%
+              summarise(`Mean gain` = round(mean(Gain, na.rm = TRUE), 3)),
+            by = "Submission") %>%
+  arrange(desc(Strain_MixB)) %>%
+  tbl("Accuracy per submission, rank and mix, scored against the design. Sorted on Mix B strain level, the only genuine quantification test")
+```
+
+```{r rho-text}
+rank_cmp <- acc %>%
+  group_by(Rank, Reference, Submission) %>%
+  summarise(MeanAcc = mean(Accuracy, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = Reference, values_from = MeanAcc)
+
+rank_cmp %>%
+  group_by(Rank) %>%
+  summarise(rho = round(cor(Design, Corrected, method = "spearman",
+                            use = "complete.obs"), 3), .groups = "drop") %>%
+  rename(`Spearman rho (design vs corrected)` = rho) %>%
+  tbl("Sensitivity check: does the ranking survive a change of reference?")
+```
+
+At **strain** rank the correlation is high, so the ordering of submissions barely moves when the
+reference changes and the strain-level conclusions do not depend on how the design-versus-data
+question is eventually resolved. At **genus** rank it is markedly lower, but only because the
+genus accuracies are packed into a band roughly 0.08 wide, so a small change reshuffles
+submissions that were never meaningfully distinguishable. The conclusion there is not that one
+scoring is better; it is that **genus-level submissions should not be ranked at all**.
+
+## What the accuracy results show
+
+**Between-pipeline variation is almost entirely a strain-resolution phenomenon.** Genus accuracy
+is clustered between about 0.78 and 0.86 for thirteen of the nineteen GoodDB submissions, while
+strain accuracy spans 0.46 to 0.84. What separates these pipelines is not their ability to
+quantify a community at a rank where the members are distinguishable; it is what they do when
+the members are not.
+
+**There are four distinct responses to an unresolvable group.** A pipeline may recover the true
+ratio, divide the mass evenly, concentrate it on one member, or fail to report the group at all.
+The distinction that matters most is between the middle two: an even division is wrong when the
+true ratio is uneven, but the mass is in the right genus and correctly signals that the members
+could not be told apart, whereas a concentrated assignment asserts a specific strain that may be
+almost absent. Both are recoverable by aggregating to genus; losing the group is recoverable at
+no rank.
+
+**Only Mix B and Mix C can tell an even division apart from a real resolution**, because in the
+equimolar mixes an even division is correct by construction.
+
+**Collapse is the modal behaviour of the field.** Across nineteen submissions and three groups,
+thirty of the fifty-seven cells are collapses. Of the thirty-eight cells where resolution could
+be tested, five are resolved. Even the Burkholderia pair, a genuine 1:1 in every mix and
+therefore requiring no resolution at all, is collapsed onto one member by eleven of nineteen.
+
+**Mix B is the hardest mix for every single submission**, which confirms the design reading in
+section 1.
+
+**There is no single answer to which submission was closest**, because the ranking inverts with
+rank: S102B and S109 lead at genus while S111 and S101 lead at strain, and the difference is a
+methodological choice about unresolvable groups rather than a difference in skill.
+
+---
+
+# 6. Detection
+
+Pipelines differ in whether they write `0.00` or `0.01` for a taxon they did not detect, which is
+a reporting convention rather than a biological statement, so any fixed threshold partly measures
+formatting. The threshold is therefore swept and the whole curve shown.
+
+F1 and MCC are reported rather than plain accuracy, which is inflated by the true negatives. Of
+the two, **MCC is the one to quote**: F1 ignores true negatives, and here the true negatives are
+the nine decoys, which is exactly what the design was built to provide.
+
+```{r detection}
+thresholds <- c(0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2)
+
+detect <- map_dfr(thresholds, function(thr) {
+  comp %>%
+    group_by(Mix, Submission) %>%
+    summarise(
+      TP = sum(P >  thr & TruePct >  0, na.rm = TRUE),
+      FP = sum(P >  thr & TruePct == 0, na.rm = TRUE),
+      FN = sum(P <= thr & TruePct >  0, na.rm = TRUE),
+      TN = sum(P <= thr & TruePct == 0, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(Threshold = thr)
+}) %>%
+  mutate(
+    Precision = TP / (TP + FP),
+    Recall    = TP / (TP + FN),
+    F1        = if_else(TP == 0, 0, 2 * Precision * Recall / (Precision + Recall)),
+    MCC       = ((TP * TN) - (FP * FN)) /
+                sqrt(pmax((TP + FP) * (TP + FN) * (TN + FP) * (TN + FN), 1))
+  )
+```
+
+```{r detection-table}
+detect %>%
+  filter(Threshold == 0.1) %>%
+  group_by(Submission) %>%
+  summarise(Precision = round(mean(Precision, na.rm = TRUE), 3),
+            Recall    = round(mean(Recall,    na.rm = TRUE), 3),
+            F1        = round(mean(F1,        na.rm = TRUE), 3),
+            MCC       = round(mean(MCC,       na.rm = TRUE), 3),
+            .groups = "drop") %>%
+  arrange(desc(MCC)) %>%
+  tbl("Detection performance at a 0.1% threshold, averaged across mixes, sorted on MCC")
+```
+
+```{r detection-sweep, fig.height=9, fig.width=12}
+# Thresholds treated as an ordered factor rather than a continuous axis, since
+# they are chosen points and on any log-like scale the five smallest collide.
+# Everything grey except a handful picked by rule and labelled directly, because
+# twenty-three coloured lines cannot be told apart.
+detect_f <- detect %>% mutate(ThrF = factor(Threshold, levels = thresholds))
+
+f1_at <- detect %>%
+  filter(Threshold == 0.1) %>%
+  group_by(Submission) %>%
+  summarise(F1 = mean(F1, na.rm = TRUE), .groups = "drop")
+
+rise <- detect %>%
+  filter(Threshold %in% c(0, 0.1)) %>%
+  mutate(Which = if_else(Threshold == 0, "lo", "hi")) %>%
+  group_by(Submission, Which) %>%
+  summarise(F1 = mean(F1, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = Which, values_from = F1) %>%
+  mutate(Rise = hi - lo)
+
+highlight <- unique(c(
+  f1_at %>% slice_max(F1, n = 2, with_ties = FALSE) %>% pull(Submission),
+  f1_at %>% slice_min(F1, n = 2, with_ties = FALSE) %>% pull(Submission),
+  rise %>% filter(Rise > 0.1) %>% pull(Submission)
+))
+
+d_bg  <- detect_f %>% filter(!Submission %in% highlight)
+d_fg  <- detect_f %>% filter(Submission %in% highlight)
+d_lab <- d_fg %>% filter(Threshold == max(thresholds))
+
+ggplot(mapping = aes(x = ThrF, y = F1, group = Submission)) +
+  geom_line(data = d_bg, colour = "grey82", linewidth = 0.4) +
+  geom_line(data = d_fg, aes(colour = Submission), linewidth = 1) +
+  geom_point(data = d_fg, aes(colour = Submission), size = 1.6) +
+  geom_text_repel(data = d_lab, aes(label = Submission, colour = Submission),
+                  size = 3, direction = "y", hjust = 0, nudge_x = 0.4,
+                  segment.size = 0.3, show.legend = FALSE) +
+  facet_wrap(~ Mix, nrow = 2) +
+  scale_colour_manual(values = c25) +
+  expand_limits(x = length(thresholds) + 1.2) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none",
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Detection F1 as a function of the abundance threshold",
+       subtitle = "Each line is one submission. Grey lines are the bulk of the field; coloured and labelled lines are the two best and two worst at a 0.1% threshold, plus any submission whose F1 improves by more than 0.1 as the threshold rises. A curve that climbs steeply from the left reported many trace-level false positives that a threshold removes; a flat curve means the submission had already thresholded internally",
+       x = "Detection threshold (% abundance)", y = "F1")
+```
+
+### What the detection results show
+
+**Detection is not about missing organisms, it is about calling absent ones.** At a 0.1%
+threshold recall is exactly 1.000 for a large part of the field, including S101, S104, S110, S111
+and S112. What separates them is precision, 0.767 to 0.874. The 25-organism database is small
+enough and the organisms abundant enough that finding them is not the challenge; not claiming the
+other nine is.
+
+**S121A is in a class of its own**, and it is the same submission that misassigned nothing in
+section 4. Precision 1.000 with recall 0.969 gives an MCC of 0.959 against 0.815 for the next
+best.
+
+**Abstention costs recall, which is the mirror image of section 4.** S115 and S117 have among the
+highest precision in the field, 0.908 and 0.896, but recall of only 0.791 and 0.839. A
+declared-ambiguous organism reads as a non-detection, so the behaviour that bought them near-zero
+misassignment loses them real organisms here.
+
+**One curve in Mix D is not a detection result.** S120 collapses below 0.45 and keeps falling,
+which is a row misalignment in the submission rather than a property of the pipeline.
+
+---
+
+# 7. The deliberately unresolvable groups
+
+Whether a pipeline resolves these groups is not really the question, since some of the contrasts
+may be unresolvable in principle. The informative questions are whether the **group total** is
+right, which is quantification, and whether the **within-group split** is right, which is
+taxonomic resolution. A pipeline can get the first right and the second wrong, and that is a very
+different outcome from getting both wrong. GoodDB only, for the reason given in section 5.
+
+```{r group-totals, fig.height=6}
+grp <- comp %>%
+  filter(GoodDB, !is.na(CloseGroup)) %>%
+  group_by(Mix, Submission, CloseGroup) %>%
+  summarise(ObsTotal = sum(P, na.rm = TRUE),
+            RefTotal = sum(TruePct, na.rm = TRUE), .groups = "drop") %>%
+  mutate(Ratio = ObsTotal / RefTotal)
+
+ggplot(grp, aes(x = CloseGroup, y = Ratio, colour = Mix)) +
+  geom_hline(yintercept = 1, colour = "grey30") +
+  geom_boxplot(outlier.shape = NA, colour = "grey60", fill = NA) +
+  geom_jitter(width = 0.18, size = 2, alpha = 0.85) +
+  scale_y_continuous(trans = "log2", breaks = c(0.25, 0.5, 1, 2, 4)) +
+  scale_colour_brewer(palette = "Set1") +
+  theme_minimal() +
+  labs(title = "Is the total abundance of each unresolvable group correct?",
+       subtitle = "Observed group total divided by expected, log2 scale. A quantification question, independent of whether the members were told apart",
+       x = NULL, y = "Observed / expected group total")
+```
+
+```{r group-b-ratio}
+comp %>%
+  filter(GoodDB, Mix == "MixB", !is.na(CloseGroup)) %>%
+  group_by(Submission, CloseGroup) %>%
+  mutate(Within = round(P / sum(P, na.rm = TRUE) * 100, 1)) %>%
+  ungroup() %>%
+  select(Submission, CloseGroup, Taxa, Within) %>%
+  pivot_wider(names_from = Taxa, values_from = Within) %>%
+  arrange(CloseGroup, Submission) %>%
+  tbl("Mix B within-group composition (%), the only cell of the design with a non-trivial internal ratio. Expected: Organism11/12 = 16.7/83.3; Organism23/24/25 = 60/20/20; Organism04/05 = 50/50")
+```
+
+```{r behaviour-detail}
+behaviour_group %>%
+  filter(nInform > 0) %>%
+  mutate(across(c(Recovery, SplitAcc_i, EvenAcc_i), ~ round(.x, 2))) %>%
+  select(Submission, CloseGroup,
+         `Mass recovered` = Recovery,
+         `Match to true split` = SplitAcc_i,
+         `Match to an even split` = EvenAcc_i,
+         Behaviour) %>%
+  arrange(CloseGroup, desc(`Match to true split`)) %>%
+  tbl("The two testable groups in detail. High on the first measure and low on the second means the pipeline recovered the real ratio; the reverse means it shared the mass out equally; low on both means it put the mass on one member")
+```
+
+---
+
+# 8. Relating behaviour to reported parameters
+
+With nineteen submissions and eleven heavily confounded parameters, no model regressing accuracy
+on parameters can identify individual effects, and any variance-partitioning statistic has to be
+read against its own null: R-squared for a k-level factor on n samples has expectation (k−1)/(n−1)
+before any effect exists. For Search_Engine, with 11 levels across 23 submissions, that null is
+0.45.
+
+The close-group behaviour from section 5 is a far better outcome. It is categorical, it has a
+known mechanism, and it was derived from what each pipeline did rather than from how well it
+scored, so associating it with parameters is not circular.
+
+## The quantification level determines whether a close group survives
+
+```{r quantlevel-behaviour}
+# Outcome: the number of close groups collapsed onto a single member. Collapse
+# is chosen over resolution because it is detectable in every mix rather than
+# only the informative ones, and because it is what the mechanism predicts.
+#
+# Submissions that recovered none of the close groups are excluded: a pipeline
+# cannot collapse mass it never reported, so their zero carries no information
+# about how they handle ambiguity. The exclusion follows from the definition,
+# not from the result.
+ql_all <- behaviour %>%
+  left_join(meta %>% select(Submission, Quantification_Level), by = "Submission") %>%
+  mutate(Level = factor(if_else(Quantification_Level == "Protein",
+                                "Protein", "Peptide or Taxa"),
+                        levels = c("Peptide or Taxa", "Protein")),
+         nRecovered = 3 - nLost)
+
+ql <- ql_all %>% filter(nRecovered > 0)
+
+wt <- wilcox.test(nCollapsed ~ Level, data = ql, exact = FALSE)
+
+ql %>%
+  count(Level, nCollapsed) %>%
+  pivot_wider(names_from = nCollapsed, values_from = n, values_fill = 0,
+              names_prefix = "Groups collapsed = ", names_sort = TRUE) %>%
+  tbl(sprintf(paste0("Number of close groups collapsed onto a single member, ",
+                     "by quantification level, among the %d submissions that ",
+                     "recovered at least one group. Wilcoxon rank-sum on the ",
+                     "count: p = %.4f"), nrow(ql), wt$p.value))
+```
+
+```{r quantlevel-detail}
+ql %>%
+  select(Submission, `Quantification level` = Quantification_Level,
+         Resolved = nResolved, `Even split` = nEven,
+         Collapsed = nCollapsed, Lost = nLost, Behaviour) %>%
+  arrange(Collapsed, desc(Resolved), Submission) %>%
+  tbl("Per-submission detail behind the table above")
+```
+
+The mechanism is direct rather than correlational. Quantifying at peptide level leaves the
+shared peptides available to be apportioned between the members of a group. Quantifying at
+protein level requires protein inference first, and protein inference exists precisely to elect
+one representative accession from a set of indistinguishable ones. Electing a representative *is*
+collapsing, one level down.
+
+> This test changed form during the analysis: it began as a Fisher test on a dichotomy, became a
+> rank test on a count when the dichotomy point proved arbitrary, and the outcome moved from
+> "groups split" to "groups collapsed" once it became clear that an even division is not
+> resolution. Each change was made after seeing the previous result. The statistic should
+> therefore be read as a description of nineteen submissions rather than as a confirmatory test,
+> and the weight of the claim rests on the mechanism below, which depends on no threshold chosen
+> here.
+
+## The representative is elected by accession order, not by evidence
+
+The Mix B Novosphingobium pair makes this visible in a way no other cell of the design can,
+because the true ratio there is 1:5 rather than 1:1.
+
+Six submissions place essentially all of the pair's mass on Organism11, which holds only 17% of
+it, rather than on Organism12 which holds 83%. The same six collapse the Mycolicibacterium
+triplet onto Organism23 in the same mix. In both cases that is the lowest-numbered member.
+
+This is not an inference from the pattern. Several protein inference tools select a group
+representative by sorting accessions alphabetically, and with the organisms named `Organism01` to
+`Organism25` alphabetical order is numerical order, so the representative is the lowest-numbered
+member every time. What the data provide is not evidence that the behaviour exists, which is
+already documented, but a measurement of what it costs.
+
+The consequence is that **whether a collapse looks accurate is pure luck**. Organism23 happens to
+be the true major member of the triplet, so those pipelines appear to handle it well. Organism11
+happens to be the true minor member of the pair, so the same rule, applied by the same tools in
+the same mix, produces an answer that is almost exactly inverted. Nothing about the data changed;
+only the arbitrary numbering did.
+
+Two things follow. A benchmark built entirely from equimolar communities cannot detect this,
+because a representative-elects-all rule and a genuine resolution give the same answer when the
+members are equally abundant. And the accession naming of a reference database is not a cosmetic
+choice: it silently determines which organism a whole class of tools will over-report.
+
+## Caveats
+
+This is an association in observational data, not an experiment, and quantification level is
+correlated with other choices these groups made, so the cleaner statement is "avoided protein
+inference" rather than "quantified at peptide level" specifically.
+
+The protein-level exceptions are explicable, which supports rather than weakens the mechanism.
+S104 declares `AmbiguousGroup_Discarded` and abstains on over 40% of its signal, so it avoids
+electing a representative by declining to answer. S111 declares `Representative_Proteins` and yet
+distributes the mass, which is the one case worth asking the submitters about directly.
+
+Finally, the peptide-level submissions largely avoid collapsing but mostly do not resolve either:
+three divide the pair 50/50 when the answer is 17/83. Not collapsing is a real and useful
+property, since evenly divided mass is recoverable and correctly signals uncertainty, but it
+should not be described as resolution.
+
+---
+
+# Summary
+
+```{r summary-findings}
+tibble(
+  Finding = c(
+    "This benchmark measures strain resolution, not quantification",
+    "Protein inference elects a group representative by accession order, not by evidence",
+    "Unresolvable groups provoke four distinct responses, and only an uneven mix separates them",
+    "Declaring ambiguity is a real strategy but does not rescue accuracy on its own",
+    "Only Mix B tests quantification",
+    "There is no single best submission",
+    "Some genera depart from the design consistently, cause not yet resolved",
+    "Quantification level determines whether a close group survives"
+  ),
+  Evidence = c(
+    "Genus accuracy spans roughly 0.78-0.86 for 13 of 19 submissions; strain accuracy spans 0.46-0.84",
+    "In Mix B, where Novosphingobium is 1:5, six submissions put essentially all the mass on the member holding 17% of it, and the same six collapse the Mycolicibacterium triplet onto its lowest-numbered member. Several tools elect a representative by sorting accessions alphabetically, which here is numerical order, so whether a collapse looks right depends only on how the organisms happened to be numbered",
+    "Recover the true ratio, divide evenly, collapse onto one member, or lose the group. Collapse is the modal behaviour: 30 of 57 submission-by-group cells, including 11 of 19 for a pair that is a genuine 1:1 and needs no resolving. Only 5 of the 38 testable cells are resolved",
+    "S114 and S115 declared 41-45% ambiguous and still scored 0.53-0.56, because the abstained mass was a large and structured part of the truth",
+    "Mix B is the lowest strain score for every submission; in the equimolar mixes the truth takes only two values, so a pipeline reporting its detections evenly scores well",
+    "S102B and S109 lead at genus rank while S111 and S101 lead at strain rank; the inversion is a methodological choice about unresolvable groups",
+    "Comparing each genus factor with its order factor separates the cases. Bacillales is at 0.27 at both genus and order rank, so that mass is absent from the data entirely. Burkholderia 0.61 and Mitsuaria 2.14 sit inside an order at 1.10, so that mass is present and merely divided wrongly between families. Bacteroides 1.64 with its order at 1.69 is a genuine excess",
+    "Among the submissions that recovered at least one close group, no peptide- or taxon-level submission collapsed more than one, while every protein-level one collapsed two or three"
+  ),
+  Section = c("5", "8", "5 and 7", "3", "1 and 5", "5", "2", "8")
+) %>% tbl("Findings")
+```
+
+---
+
+# Session info
+
+```{r session, echo=TRUE}
+sessionInfo()
+```
