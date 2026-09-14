@@ -20,10 +20,10 @@ numbered Organism01 to Organism25; names and full lineage are in `data/Taxa_Line
 ## Contents
 
 ```
-data/        tables used by the analyses
-analysis/    R Markdown sources
-docs/        rendered reports
-METHODS.md   data provenance, inclusion rules, curation decisions
+data/          tables used by the analyses
+analysis/      R Markdown sources
+HTML_Report/   rendered reports
+METHODS.md     data provenance, inclusion rules, curation decisions
 ```
 
 `CAMPI3_Synthetic_Report.Rmd` scores the submissions against the design: mass accounting,
